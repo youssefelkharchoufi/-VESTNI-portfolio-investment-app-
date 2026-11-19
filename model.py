@@ -1,569 +1,349 @@
-
-# ==============================================================
-# 1. IMPORT LIBRARIES
-# ==============================================================
+# =============================================================================
+# STEP 1 -- IMPORTS
+# =============================================================================
+import warnings
+from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
-
 from docplex.mp.model import Model
 
 
-# ==============================================================
-# 2. PROJECT CONSTANTS
-# ==============================================================
+# =============================================================================
+# STEP 2 -- MODEL PARAMETERS (single place to modify configuration)
+# =============================================================================
+# Investment universe size.
+N_ASSETS: int = 112
 
-# Number of assets in the investment universe.
-N_ASSETS = 112
+# Cardinality limits: number of selected assets k must satisfy
+# MIN_ASSETS <= k <= MAX_ASSETS.
+MIN_ASSETS: int = 5
+MAX_ASSETS: int = 10
 
-# Cardinality constraints.
-# These are fixed project constraints, not investor inputs.
-MIN_ASSETS = 5
-MAX_ASSETS = 10
+# PROVISIONAL allocation bounds (experimental starting values, not
+# scientifically calibrated and not universal financial standards).
+#   LOWER_BOUND: every selected asset receives at least this fraction.
+#   UPPER_BOUND: no asset receives more than this fraction.
+LOWER_BOUND: float = 0.01
+UPPER_BOUND: float = 0.30
 
-# Numerical tolerance used for matrix validation.
-NUMERICAL_TOLERANCE = 1e-8
+# Numerical tolerances ---------------------------------------------------------
+# Symmetry: max|Sigma - Sigma'| must not exceed SYMMETRY_TOLERANCE * max|Sigma|
+# (relative to the matrix scale, since covariances can be very small numbers).
+SYMMETRY_TOLERANCE: float = 1e-8
 
+# Positive semidefiniteness: the smallest eigenvalue of Sigma must be at least
+# -PSD_TOLERANCE * (largest absolute eigenvalue). This accepts the tiny negative
+# eigenvalues (~1e-16 relative) produced by floating-point arithmetic while still
+# rejecting genuinely indefinite matrices. A matrix that passes this test is
+# NOT modified (no eigenvalue clipping).
+PSD_TOLERANCE: float = 1e-8
 
-# ==============================================================
-# 3. RISK TOLERANCE CONFIGURATION
-# ==============================================================
-
-# We assume the application will provide a numerical risk
-# tolerance score between 1 and 10.
-#
-# 1  = Very conservative investor.
-# 10 = Very aggressive investor.
-#
-# IMPORTANT:
-# These two lambda values MUST be calibrated before running
-# the optimization.
-#
-# Low risk tolerance -> High risk aversion.
-# High risk tolerance -> Low risk aversion.
-#
-# Do not choose these values arbitrarily. Their scale depends
-# on the units and time horizon of mu and Sigma.
-
-LAMBDA_AT_LOW_TOLERANCE = None
-LAMBDA_AT_HIGH_TOLERANCE = None
+# Tolerance for the bound/cardinality compatibility inequalities k*l <= 1 <= k*u.
+BOUND_FEASIBILITY_TOLERANCE: float = 1e-12
 
 
-def convert_risk_tolerance_to_lambda(risk_tolerance):
-    """
-    Convert the investor's risk tolerance into the
-    mathematical risk-aversion coefficient lambda.
+# =============================================================================
+# STEP 3 -- INPUT INTERFACE (see build_portfolio_model, STEP 5)
+# =============================================================================
+# Inputs (all passed as function arguments; nothing is loaded from files):
+#   expected_returns      : array-like, shape (N_ASSETS,)  -- mu_stat OR mu_ml
+#   covariance_matrix     : array-like, shape (N_ASSETS, N_ASSETS) -- Sigma
+#   risk_aversion         : float >= 0 (lambda, from the frontend)
+#   asset_ids             : optional identifiers matching expected_returns
+#   covariance_asset_ids  : optional identifiers matching Sigma rows/columns
+# Units: mu and Sigma must refer to the same period (e.g. both annual).
 
-    Parameters
-    ----------
-    risk_tolerance : int or float
-        Investor risk tolerance, between 1 and 10.
 
-    Returns
-    -------
-    float
-        Risk-aversion coefficient lambda.
-
-    Interpretation
-    --------------
-    Low risk tolerance  -> High lambda.
-    High risk tolerance -> Low lambda.
-    """
-
-    # Check that risk tolerance is numerical.
-    if isinstance(risk_tolerance, (bool, np.bool_)):
-        raise ValueError("Risk tolerance must be a number from 1 to 10.")
-
+# =============================================================================
+# STEP 4 -- INPUT VALIDATION
+# =============================================================================
+def _to_float_array(values, name: str) -> np.ndarray:
+    """Convert to a float64 array, rejecting non-numeric/complex data and NaN/inf."""
     try:
-        risk_tolerance = float(risk_tolerance)
-    except (TypeError, ValueError):
-        raise ValueError("Risk tolerance must be a number from 1 to 10.")
+        array = np.asarray(values)
+        if array.dtype == bool or not (
+            np.issubdtype(array.dtype, np.integer)
+            or np.issubdtype(array.dtype, np.floating)
+        ):
+            raise TypeError(f"unsupported dtype {array.dtype}")
+        array = array.astype(float)
+    except (TypeError, ValueError) as exc:
+        raise TypeError(f"{name} must contain only real numeric values: {exc}") from exc
 
-    # Check the allowed range.
-    if not np.isfinite(risk_tolerance):
-        raise ValueError("Risk tolerance must be finite.")
-
-    if not 1 <= risk_tolerance <= 10:
-        raise ValueError("Risk tolerance must be between 1 and 10.")
-
-    # Check that lambda calibration has been completed.
-    if (
-        LAMBDA_AT_LOW_TOLERANCE is None
-        or LAMBDA_AT_HIGH_TOLERANCE is None
-    ):
+    if not np.all(np.isfinite(array)):
+        bad = np.argwhere(~np.isfinite(array))[0]
         raise ValueError(
-            "Lambda calibration is not configured yet. "
-            "Set LAMBDA_AT_LOW_TOLERANCE and "
-            "LAMBDA_AT_HIGH_TOLERANCE after calibrating "
-            "the risk-aversion scale."
+            f"{name} contains NaN or infinite values (first at index {tuple(bad)})."
         )
+    return array
 
-    lambda_high = float(LAMBDA_AT_LOW_TOLERANCE)
-    lambda_low = float(LAMBDA_AT_HIGH_TOLERANCE)
 
-    if (
-        not np.isfinite(lambda_high)
-        or not np.isfinite(lambda_low)
-        or lambda_high < 0
-        or lambda_low < 0
-    ):
-        raise ValueError("Lambda configuration must be finite and non-negative.")
-
-    if lambda_high < lambda_low:
+def validate_expected_returns(expected_returns, n_assets: int = N_ASSETS) -> np.ndarray:
+    """Return expected returns as a 1-D float array of length n_assets, or raise."""
+    mu = _to_float_array(expected_returns, "expected_returns")
+    if mu.shape != (n_assets,):
         raise ValueError(
-            "Lambda at low risk tolerance must be greater than "
-            "or equal to lambda at high risk tolerance."
+            f"expected_returns must be a 1-D vector of length {n_assets}; "
+            f"got shape {mu.shape}."
         )
-
-    # Linear interpolation:
-    # Risk tolerance = 1  -> lambda_high
-    # Risk tolerance = 10 -> lambda_low
-
-    proportion = (risk_tolerance - 1) / 9
-
-    risk_aversion = (
-        lambda_high
-        - proportion * (lambda_high - lambda_low)
-    )
-
-    return risk_aversion
+    return mu
 
 
-# ==============================================================
-# 4. INPUT VALIDATION AND PREPARATION
-# ==============================================================
-
-def validate_inputs(
-    expected_returns,
+def validate_covariance_matrix(
     covariance_matrix,
-    risk_tolerance,
-    lower_bounds,
-    upper_bounds,
-    asset_ids=None,
-    covariance_asset_ids=None
-):
+    n_assets: int = N_ASSETS,
+    symmetry_tolerance: float = SYMMETRY_TOLERANCE,
+    psd_tolerance: float = PSD_TOLERANCE,
+) -> np.ndarray:
     """
-    Validate all inputs before constructing the optimization
-    model.
+    Validate Sigma (shape, finiteness, symmetry, positive semidefiniteness).
 
-    Parameters
-    ----------
-    expected_returns : array-like
-        Expected return of each asset.
-        Can be mu_stat OR mu_ml.
-
-    covariance_matrix : array-like
-        112 x 112 covariance matrix.
-
-    risk_tolerance : int or float
-        Investor risk tolerance, between 1 and 10.
-
-    lower_bounds : float or array-like
-        Minimum weight allowed for each selected asset.
-
-    upper_bounds : float or array-like
-        Maximum weight allowed for each selected asset.
-
-    asset_ids : optional
-        Asset identifiers in the expected-return vector order.
-
-    covariance_asset_ids : optional
-        Asset identifiers in the covariance matrix order.
-
-    Returns
-    -------
-    mu, sigma, lambda_value, lower, upper
-        Validated inputs ready for model construction.
+    Returns Sigma as float array, exactly symmetrized as (S + S')/2. This only
+    removes floating-point asymmetry already accepted by the tolerance check; it
+    does not change any financial information.
     """
-
-    # ----------------------------------------------------------
-    # 4.1 Convert input data into NumPy arrays
-    # ----------------------------------------------------------
-
-    mu = np.asarray(expected_returns, dtype=float)
-
-    sigma = np.asarray(covariance_matrix, dtype=float)
-
-    # ----------------------------------------------------------
-    # 4.2 Validate expected returns
-    # ----------------------------------------------------------
-
-    if mu.shape != (N_ASSETS,):
+    sigma = _to_float_array(covariance_matrix, "covariance_matrix")
+    if sigma.shape != (n_assets, n_assets):
         raise ValueError(
-            f"Expected returns must have exactly {N_ASSETS} values. "
-            f"Received shape: {mu.shape}"
+            f"covariance_matrix must have shape ({n_assets}, {n_assets}); "
+            f"got {sigma.shape}."
         )
 
-    if not np.all(np.isfinite(mu)):
+    scale = float(np.max(np.abs(sigma)))
+    asymmetry = float(np.max(np.abs(sigma - sigma.T)))
+    if asymmetry > symmetry_tolerance * scale:
         raise ValueError(
-            "Expected returns contain missing or infinite values."
+            "covariance_matrix is not symmetric within tolerance: "
+            f"max|Sigma - Sigma^T| = {asymmetry:.3e} > "
+            f"{symmetry_tolerance:g} * max|Sigma| = {symmetry_tolerance * scale:.3e}."
         )
+    sigma = 0.5 * (sigma + sigma.T)
 
-    # ----------------------------------------------------------
-    # 4.3 Validate covariance matrix dimensions
-    # ----------------------------------------------------------
-
-    if sigma.shape != (N_ASSETS, N_ASSETS):
-        raise ValueError(
-            f"Covariance matrix must have shape "
-            f"({N_ASSETS}, {N_ASSETS}). "
-            f"Received shape: {sigma.shape}"
-        )
-
-    if not np.all(np.isfinite(sigma)):
-        raise ValueError(
-            "Covariance matrix contains missing or infinite values."
-        )
-
-    # ----------------------------------------------------------
-    # 4.4 Validate risk tolerance and calculate lambda
-    # ----------------------------------------------------------
-
-    risk_aversion = convert_risk_tolerance_to_lambda(
-        risk_tolerance
-    )
-
-    # ----------------------------------------------------------
-    # 4.5 Prepare lower and upper weight bounds
-    # ----------------------------------------------------------
-
-    lower = np.asarray(lower_bounds, dtype=float)
-
-    upper = np.asarray(upper_bounds, dtype=float)
-
-    # A single value can be supplied for all assets.
-    # Otherwise, one value is required for each asset.
-
-    if lower.ndim == 0:
-        lower = np.full(N_ASSETS, float(lower))
-
-    if upper.ndim == 0:
-        upper = np.full(N_ASSETS, float(upper))
-
-    if lower.shape != (N_ASSETS,):
-        raise ValueError(
-            "Lower bounds must be one value or a vector "
-            "containing 112 values."
-        )
-
-    if upper.shape != (N_ASSETS,):
-        raise ValueError(
-            "Upper bounds must be one value or a vector "
-            "containing 112 values."
-        )
-
-    if not np.all(np.isfinite(lower)):
-        raise ValueError("Lower bounds contain invalid values.")
-
-    if not np.all(np.isfinite(upper)):
-        raise ValueError("Upper bounds contain invalid values.")
-
-    # The minimum weight must be strictly positive.
-    # Otherwise, an asset could be counted as selected
-    # while receiving zero investment.
-
-    if np.any(lower <= 0):
-        raise ValueError(
-            "Every lower weight bound must be strictly positive."
-        )
-
-    if np.any(upper <= 0) or np.any(upper > 1):
-        raise ValueError(
-            "Every upper weight bound must be greater than 0 "
-            "and at most 1."
-        )
-
-    if np.any(lower > upper):
-        raise ValueError(
-            "A lower weight bound cannot exceed its upper bound."
-        )
-
-    # ----------------------------------------------------------
-    # 4.6 Validate covariance matrix symmetry
-    # ----------------------------------------------------------
-
-    if not np.allclose(
-        sigma,
-        sigma.T,
-        atol=NUMERICAL_TOLERANCE
-    ):
-        raise ValueError(
-            "Covariance matrix must be symmetric."
-        )
-
-    # ----------------------------------------------------------
-    # 4.7 Validate positive semidefiniteness
-    # ----------------------------------------------------------
-
+    # Sigma must be PSD for the maximization objective to be concave (i.e. a
+    # convex MIQP for CPLEX). Eigenvalues of a symmetric matrix are real.
     eigenvalues = np.linalg.eigvalsh(sigma)
-
-    if np.min(eigenvalues) < -NUMERICAL_TOLERANCE:
+    min_eig = float(eigenvalues[0])
+    eig_scale = float(np.max(np.abs(eigenvalues)))
+    if min_eig < -psd_tolerance * eig_scale:
         raise ValueError(
-            "Covariance matrix is not positive semidefinite. "
-            "Check the covariance estimation process."
+            "covariance_matrix is not positive semidefinite: smallest eigenvalue "
+            f"{min_eig:.3e} < -{psd_tolerance:g} * max|eigenvalue| "
+            f"= {-psd_tolerance * eig_scale:.3e}. The model would be non-convex."
+        )
+    return sigma
+
+
+def validate_risk_aversion(risk_aversion) -> float:
+    """Return lambda as a float; it must be a real, finite, nonnegative number."""
+    if isinstance(risk_aversion, (bool, np.bool_)) or not isinstance(
+        risk_aversion, (int, float, np.integer, np.floating)
+    ):
+        raise TypeError(
+            f"risk_aversion must be a real number; got {type(risk_aversion).__name__}."
+        )
+    value = float(risk_aversion)
+    if not np.isfinite(value):
+        raise ValueError(f"risk_aversion must be finite; got {value}.")
+    if value < 0:
+        raise ValueError(f"risk_aversion must be nonnegative; got {value}.")
+    return value
+
+
+def validate_bounds(
+    lower_bound: float = LOWER_BOUND,
+    upper_bound: float = UPPER_BOUND,
+    min_assets: int = MIN_ASSETS,
+    max_assets: int = MAX_ASSETS,
+    n_assets: int = N_ASSETS,
+) -> None:
+    """
+    Validate allocation bounds and their compatibility with the cardinality
+    limits and the full-investment constraint.
+
+    With uniform bounds, selecting k assets is feasible iff k*l <= 1 <= k*u.
+    At least one integer k in [min_assets, max_assets] must satisfy this.
+    """
+    for name, value in (("min_assets", min_assets), ("max_assets", max_assets),
+                        ("n_assets", n_assets)):
+        if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+            raise TypeError(f"{name} must be an integer; got {value!r}.")
+    if not 1 <= min_assets <= max_assets <= n_assets:
+        raise ValueError(
+            "Cardinality limits must satisfy 1 <= MIN_ASSETS <= MAX_ASSETS <= "
+            f"N_ASSETS; got {min_assets}, {max_assets}, {n_assets}."
         )
 
-    # ----------------------------------------------------------
-    # 4.8 Validate asset ordering
-    # ----------------------------------------------------------
+    for name, value in (("lower_bound", lower_bound), ("upper_bound", upper_bound)):
+        if isinstance(value, (bool, np.bool_)) or not isinstance(
+            value, (int, float, np.integer, np.floating)
+        ):
+            raise TypeError(f"{name} must be a real number; got {value!r}.")
+        if not np.isfinite(value):
+            raise ValueError(f"{name} must be finite; got {value}.")
+    if lower_bound <= 0:
+        raise ValueError(f"lower_bound must be positive; got {lower_bound}.")
+    if upper_bound <= 0:
+        raise ValueError(f"upper_bound must be positive; got {upper_bound}.")
+    if lower_bound > upper_bound:
+        raise ValueError(
+            f"lower_bound ({lower_bound}) must not exceed upper_bound ({upper_bound})."
+        )
+    if upper_bound > 1:
+        raise ValueError(f"upper_bound must be at most 1; got {upper_bound}.")
 
-    # The order of assets in mu must correspond exactly to
-    # the order of rows and columns in Sigma.
+    tol = BOUND_FEASIBILITY_TOLERANCE
+    feasible_k = [
+        k for k in range(min_assets, max_assets + 1)
+        if k * lower_bound <= 1 + tol and 1 <= k * upper_bound + tol
+    ]
+    if not feasible_k:
+        raise ValueError(
+            f"Bounds [{lower_bound}, {upper_bound}] are incompatible with "
+            f"cardinality {min_assets}..{max_assets}: no k in that range satisfies "
+            "k*l <= 1 <= k*u."
+        )
 
-    if asset_ids is not None and covariance_asset_ids is not None:
 
-        if list(asset_ids) != list(covariance_asset_ids):
+def validate_asset_ids(asset_ids, n_assets: int, name: str) -> List:
+    """Validate an identifier sequence (length, uniqueness); returns it as a list."""
+    if isinstance(asset_ids, (str, bytes)):
+        raise TypeError(f"{name} must be a sequence of identifiers, not a single string.")
+    try:
+        ids = list(asset_ids)
+    except TypeError as exc:
+        raise TypeError(f"{name} must be an iterable of asset identifiers.") from exc
+    if len(ids) != n_assets:
+        raise ValueError(f"{name} must contain {n_assets} identifiers; got {len(ids)}.")
+    try:
+        unique_count = len(set(ids))
+    except TypeError as exc:
+        raise TypeError(f"{name} must contain hashable identifiers.") from exc
+    if unique_count != n_assets:
+        raise ValueError(f"{name} contains duplicate identifiers.")
+    return ids
+
+
+def validate_asset_order(
+    asset_ids: Optional[Sequence],
+    covariance_asset_ids: Optional[Sequence],
+    n_assets: int = N_ASSETS,
+) -> None:
+    """
+    Check that expected returns and Sigma refer to the same assets in the same
+    order. Data are never reordered; any mismatch raises an error.
+
+    If only one identifier list is given, ordering cannot be verified and a
+    warning is issued.
+    """
+    ids = None if asset_ids is None else validate_asset_ids(
+        asset_ids, n_assets, "asset_ids")
+    cov_ids = None if covariance_asset_ids is None else validate_asset_ids(
+        covariance_asset_ids, n_assets, "covariance_asset_ids")
+
+    if ids is None and cov_ids is None:
+        return
+    if ids is None or cov_ids is None:
+        warnings.warn(
+            "Only one of asset_ids / covariance_asset_ids was provided: the asset "
+            "order of expected_returns and covariance_matrix cannot be verified.",
+            stacklevel=3,
+        )
+        return
+    for position, (a, b) in enumerate(zip(ids, cov_ids)):
+        if a != b:
             raise ValueError(
-                "Asset ordering mismatch: expected-return data "
-                "and covariance matrix do not have the same order."
+                "Asset order mismatch between expected returns and covariance "
+                f"matrix at position {position}: {a!r} != {b!r}. Data were NOT "
+                "reordered; align them before calling the model."
             )
 
-    # ----------------------------------------------------------
-    # 4.9 Return validated data
-    # ----------------------------------------------------------
 
-    return mu, sigma, risk_aversion, lower, upper
-
-
-# ==============================================================
-# 5. MAIN FUNCTION: BUILD THE PORTFOLIO OPTIMIZATION MODEL
-# ==============================================================
-
+# =============================================================================
+# STEP 5 -- FUNCTION DEFINITION
+# =============================================================================
 def build_portfolio_model(
     expected_returns,
     covariance_matrix,
-    risk_tolerance,
-    lower_bounds,
-    upper_bounds,
-    asset_ids=None,
-    covariance_asset_ids=None
-):
+    risk_aversion,
+    asset_ids: Optional[Sequence] = None,
+    covariance_asset_ids: Optional[Sequence] = None,
+) -> Tuple[Model, list, list, float]:
     """
-    Construct the cardinality-constrained Markowitz MIQP.
+    Build the cardinality-constrained Markowitz MIQP (without solving it).
 
     Parameters
     ----------
-    expected_returns : array-like
-        Statistical expected returns (mu_stat) OR
-        ML expected returns (mu_ml).
-
-    covariance_matrix : array-like
-        Shared covariance matrix Sigma.
-
-    risk_tolerance : int or float
-        Investor risk tolerance, between 1 and 10.
-
-    lower_bounds : float or array-like
-        Minimum permitted weight for selected assets.
-
-    upper_bounds : float or array-like
-        Maximum permitted weight for selected assets.
-
-    asset_ids : optional
-        Asset identifiers matching expected_returns.
-
-    covariance_asset_ids : optional
-        Asset identifiers matching covariance_matrix.
+    expected_returns : array-like, shape (N_ASSETS,)
+        Expected-return vector mu (pass mu_stat for Portfolio A, mu_ml for B).
+    covariance_matrix : array-like, shape (N_ASSETS, N_ASSETS)
+        Covariance matrix Sigma (same for both portfolios), same period as mu.
+    risk_aversion : float
+        Risk-aversion coefficient lambda >= 0, passed directly (no conversion).
+    asset_ids, covariance_asset_ids : optional sequences
+        Identifiers for the entries of expected_returns / rows of Sigma. If both
+        are given, their exact order equality is verified.
 
     Returns
     -------
-    model : DOcplex Model
-        Mathematical optimization model.
-
-    weights : list
-        Continuous decision variables w_i.
-
-    selected : list
-        Binary decision variables z_i.
-
-    risk_aversion : float
-        Calculated lambda value.
+    (model, weights, selected, risk_aversion)
+        model        : docplex Model, ready to be solved by a separate module.
+        weights      : list of 112 continuous variables w_0..w_111 (input order).
+        selected     : list of 112 binary variables z_0..z_111 (input order).
+        risk_aversion: validated lambda (float).
     """
+    # ---- Validation (STEP 4 helpers) ----
+    mu = validate_expected_returns(expected_returns)
+    sigma = validate_covariance_matrix(covariance_matrix)
+    lam = validate_risk_aversion(risk_aversion)
+    validate_bounds()
+    validate_asset_order(asset_ids, covariance_asset_ids)
 
-    # ==========================================================
-    # 5.1 VALIDATE AND PREPARE INPUTS
-    # ==========================================================
+    model = Model(name="cardinality_constrained_markowitz_miqp")
 
-    mu, sigma, risk_aversion, lower, upper = validate_inputs(
-        expected_returns=expected_returns,
-        covariance_matrix=covariance_matrix,
-        risk_tolerance=risk_tolerance,
-        lower_bounds=lower_bounds,
-        upper_bounds=upper_bounds,
-        asset_ids=asset_ids,
-        covariance_asset_ids=covariance_asset_ids
-    )
+    # =========================================================================
+    # STEP 6 -- DECISION VARIABLES
+    # =========================================================================
+    # w_i >= 0 (long-only). The upper limit is enforced only through the
+    # linking constraints below, to avoid duplicated bounds.
+    weights = [model.continuous_var(lb=0.0, name=f"w_{i}") for i in range(N_ASSETS)]
+    # z_i in {0, 1}: asset i selected or not.
+    selected = [model.binary_var(name=f"z_{i}") for i in range(N_ASSETS)]
 
-    # ==========================================================
-    # 5.2 CREATE THE CPLEX MODEL
-    # ==========================================================
-
-    model = Model(
-        name="Team5_Cardinality_Constrained_Markowitz"
-    )
-
-    # ==========================================================
-    # 5.3 DEFINE DECISION VARIABLES
-    # ==========================================================
-
-    # Continuous decision variables:
-    #
-    # weights[i] represents the proportion of capital invested
-    # in asset i.
-    #
-    # Each weight is non-negative and cannot exceed its
-    # corresponding upper bound.
-
-    weights = [
-        model.continuous_var(
-            lb=0,
-            ub=float(upper[i]),
-            name=f"w_{i}"
-        )
-        for i in range(N_ASSETS)
-    ]
-
-    # Binary decision variables:
-    #
-    # selected[i] = 1 -> Asset i is selected.
-    # selected[i] = 0 -> Asset i is not selected.
-
-    selected = [
-        model.binary_var(
-            name=f"z_{i}"
-        )
-        for i in range(N_ASSETS)
-    ]
-
-    # ==========================================================
-    # 5.4 DEFINE THE EXPECTED PORTFOLIO RETURN
-    # ==========================================================
-
-    # Mathematical expression:
-    #
-    # E(Rp) = sum(mu_i * w_i)
-    #
-    # mu_i = expected return of asset i.
-    # w_i  = portfolio weight of asset i.
-
+    # =========================================================================
+    # STEP 7 -- OBJECTIVE FUNCTION:  max  w'mu - lambda * w'Sigma w
+    # =========================================================================
     expected_portfolio_return = model.sum(
-        float(mu[i]) * weights[i]
-        for i in range(N_ASSETS)
+        float(mu[i]) * weights[i] for i in range(N_ASSETS)
     )
-
-    # ==========================================================
-    # 5.5 DEFINE THE PORTFOLIO VARIANCE
-    # ==========================================================
-
-    # Mathematical expression:
-    #
-    # Var(Rp) = w.T * Sigma * w
-    #
-    # This is equivalent to:
-    #
-    # sum(sum(w_i * Sigma_ij * w_j))
-    #
-    # No separate variance vector is necessary.
-    # Individual variances are already on the diagonal
-    # of the covariance matrix.
-
+    # w'Sigma w = sum_i w_i * (sum_j Sigma_ij w_j): every entry of Sigma is used
+    # exactly once (diagonal variances and all off-diagonal covariances).
     portfolio_variance = model.sum(
-        float(sigma[i, j]) * weights[i] * weights[j]
+        weights[i] * model.scal_prod(weights, sigma[i].tolist())
         for i in range(N_ASSETS)
-        for j in range(N_ASSETS)
     )
+    model.maximize(expected_portfolio_return - lam * portfolio_variance)
 
-    # ==========================================================
-    # 5.6 DEFINE THE MARKOWITZ OBJECTIVE FUNCTION
-    # ==========================================================
+    # =========================================================================
+    # STEP 8 -- CONSTRAINTS
+    # =========================================================================
+    # 1. Fully invested: sum_i w_i = 1
+    model.add_constraint(model.sum(weights) == 1, ctname="fully_invested")
 
-    # Mathematical objective:
-    #
-    # Maximize:
-    #
-    # E(Rp) - lambda * Var(Rp)
-    #
-    # lambda is determined by investor risk tolerance.
-
-    objective_function = (
-        expected_portfolio_return
-        - risk_aversion * portfolio_variance
-    )
-
-    model.maximize(objective_function)
-
-    # ==========================================================
-    # 5.7 ADD PORTFOLIO CONSTRAINTS
-    # ==============================================================
-
-    # ----------------------------------------------------------
-    # Constraint 1: Fully invested portfolio
-    # ----------------------------------------------------------
-
-    # Sum of all weights must equal 1.
-    #
-    # The investor's entire available capital is allocated.
-
-    model.add_constraint(
-        model.sum(weights) == 1,
-        ctname="fully_invested"
-    )
-
-    # ----------------------------------------------------------
-    # Constraint 2: Link weights to binary selection variables
-    # ----------------------------------------------------------
-
-    # For each asset:
-    #
-    # lower_i * z_i <= w_i <= upper_i * z_i
-    #
-    # If z_i = 0:
-    #     w_i = 0
-    #
-    # If z_i = 1:
-    #     lower_i <= w_i <= upper_i
-
+    # 2-3. Linking: l*z_i <= w_i <= u*z_i  (z_i = 0 forces w_i = 0)
     for i in range(N_ASSETS):
+        model.add_constraint(weights[i] >= LOWER_BOUND * selected[i],
+                             ctname=f"link_lower_{i}")
+        model.add_constraint(weights[i] <= UPPER_BOUND * selected[i],
+                             ctname=f"link_upper_{i}")
 
-        # Minimum weight constraint.
-        model.add_constraint(
-            weights[i] >= float(lower[i]) * selected[i],
-            ctname=f"minimum_weight_{i}"
-        )
+    # 4-5. Cardinality: MIN_ASSETS <= sum_i z_i <= MAX_ASSETS
+    number_selected = model.sum(selected)
+    model.add_constraint(number_selected >= MIN_ASSETS, ctname="min_cardinality")
+    model.add_constraint(number_selected <= MAX_ASSETS, ctname="max_cardinality")
 
-        # Maximum weight constraint.
-        model.add_constraint(
-            weights[i] <= float(upper[i]) * selected[i],
-            ctname=f"maximum_weight_{i}"
-        )
+    # 6-7. Domains (w_i >= 0, z_i binary) are declared on the variables above.
 
-    # ----------------------------------------------------------
-    # Constraint 3: Minimum number of selected assets
-    # ----------------------------------------------------------
-
-    model.add_constraint(
-        model.sum(selected) >= MIN_ASSETS,
-        ctname="minimum_cardinality"
-    )
-
-    # ----------------------------------------------------------
-    # Constraint 4: Maximum number of selected assets
-    # ----------------------------------------------------------
-
-    model.add_constraint(
-        model.sum(selected) <= MAX_ASSETS,
-        ctname="maximum_cardinality"
-    )
-
-    # ==========================================================
-    # 5.8 RETURN THE MODEL AND ITS DECISION VARIABLES
-    # ==============================================================
-
-    # This function does not solve the model.
-    # solver.py will receive these objects and call CPLEX.
-
-    return model, weights, selected, risk_aversion
-
-
-# ==============================================================
-# END OF FILE: model.py
-# ==============================================================
+    # =========================================================================
+    # STEP 9 -- RETURN THE MODEL (not solved here)
+    # =========================================================================
+    return model, weights, selected, lam
