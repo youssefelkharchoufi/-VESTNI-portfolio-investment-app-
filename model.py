@@ -1,4 +1,4 @@
-# =============================================================================
+=============================================================================
 # STEP 1 -- IMPORTS
 # =============================================================================
 import warnings
@@ -31,7 +31,7 @@ UPPER_BOUND: float = 0.30
 # (relative to the matrix scale, since covariances can be very small numbers).
 SYMMETRY_TOLERANCE: float = 1e-8
 
-# Positive semidefiniteness: the smallest eigenvalue of Sigma must be at least
+# Positive semidefiniteness: the smallest eigenvalue of Sigma must be at least 
 # -PSD_TOLERANCE * (largest absolute eigenvalue). This accepts the tiny negative
 # eigenvalues (~1e-16 relative) produced by floating-point arithmetic while still
 # rejecting genuinely indefinite matrices. A matrix that passes this test is
