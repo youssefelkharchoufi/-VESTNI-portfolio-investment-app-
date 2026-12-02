@@ -1,35 +1,56 @@
-# Group 4 — ML model comparison
+# Group 4 — Client-selected horizon ML
 
-This folder contains only Group 4 ML work. Team 5's optimizer, portfolio construction, and strategy backtest are outside this package.
+This package predicts returns over a horizon supplied by the client at run time. It does not assume a fixed 20-day target.
 
-## Data and target
+## Horizon definition
 
-The `Features_ML` sheet contains 593,780 rows for 110 tickers. `target_20d = (P(t+20)-P(t))/P(t)` is a 20-trading-day simple return. Price-level features are converted into ratios for pooled training, `sector` is categorical, and volume is omitted because it is absent from this workbook.
+The client supplies a positive whole number and unit: days, weeks, months, or years. The target for each ticker is:
 
-## Model selection
+`P(first trading date on or after date + selected calendar horizon) / P(date) - 1`
 
-The script compares Random Forest and Ridge Regression. It chooses the lower validation RMSE (MAE breaks a tie), using an earlier chronological validation period. The historical-mean baseline is reported for context. A 20-day gap protects against overlap in forward targets.
+So a one-month horizon means one calendar month, not a hard-coded count of trading rows. Weekends and market holidays are handled by selecting the next available trading date. The pipeline rebuilds the target from `Prices_Daily` and does not use the workbook's fixed `target_20d` label. Historical features come from `Features_ML`.
 
-The selected model is retrained using labels available before a later, untouched test period. Test results are reported once and are not used for selection. It is then refit on all known labels to create current predictions. Forecast metrics do not prove portfolio improvement.
+The horizon also affects validation and test eligibility: a training label is only used in a partition if its target end date is before the next partition begins. If a selected horizon leaves too little history to train and evaluate, the pipeline raises a clear error.
 
-## Run on Windows
+## Site integration contract
+
+The site should call the Python function when the client submits the form. The site passes its selected calendar value and unit, then displays the report and predictions returned by the function:
+
+```python
+from team4_ml.src.ml_pipeline import run_ml_pipeline
+
+result = run_ml_pipeline(
+    workbook_path="data/portfolio_dataset.xlsx",
+    horizon_value=6,
+    horizon_unit="months",
+)
+metrics = result["report"]
+predictions = result["predictions"]
+tickers_vector = result["tickers_vector"]
+expected_returns_vector = result["expected_returns_vector"]
+ranking = result["ranking"]
+```
+
+In the actual app, replace `6` and `"months"` with the values selected by the client. Call on a submit button, not on every form rerun, because fitting and evaluation take time. Group 4 returns two paired 112-component vectors: `tickers_vector` and `expected_returns_vector`, sorted together by return from high to low. The `ranking` table and CSV have the same order. Team 5 must reorder the expected-return values to match its covariance ticker order before optimization, and calculate covariance over the same selected horizon.
+
+## Run manually
 
 ```powershell
-cd "C:\Users\Nebras\Desktop\Group4_ML_Adaptation"
-.\.venv\Scripts\Activate.ps1
-python run_ml.py
+python run_ml.py --horizon-value 1 --horizon-unit months
+python run_ml.py --horizon-value 6 --horizon-unit months
+python run_ml.py --horizon-value 1 --horizon-unit years
 ```
+
+The accepted units are `days`, `weeks`, `months`, and `years`. Keep the workbook at `data/portfolio_dataset.xlsx` or pass another path when calling `run_ml_pipeline`.
 
 ## Outputs
 
-- `outputs/model_comparison.json` — validation comparison, selected model, and untouched test metrics.
-- `outputs/validation_predictions.csv` — validation predictions used for selection.
-- `outputs/holdout_predictions.csv` — final test predictions and actual returns.
-- `outputs/predicted_returns.csv` — current predictions for Team 5 with horizon and units.
-- `models/selected_model.joblib` — final fitted selected model.
+For each horizon, the runner writes versioned metrics, validation/test predictions, and a fitted model under `outputs/` and `models/`. It also updates `outputs/predicted_returns.csv` as the latest Team 5 handoff. The prediction file contains ticker, prediction date, calendar target date, `expected_return`, horizon value/unit, and return units. `expected_returns_ranking_<horizon>.csv` contains exactly the ticker and expected-return columns, sorted descending. `expected_return_vectors_<horizon>.json` stores the two aligned vectors plus horizon metadata.
 
-Use `expected_return_20d` from `predicted_returns.csv`; covariance supplied to Team 5's optimizer must use the same 20-day horizon.
+The model comparison is run separately for each requested horizon: the horizon changes the target, validation split embargo, selected model, metrics, and predictions. Forecast accuracy does not by itself prove portfolio improvement.
 
-## Limitations
+## Model and data limitations
 
-The workbook documents survivorship bias in its large-cap universe. This package evaluates return forecasts, not portfolio outcomes. Model settings are fixed for an MVP, not extensively tuned.
+The workbook documents survivorship bias in its current universe. Random Forest and Ridge are compared using chronological validation; the final chronological test is not used for model selection. Model hyperparameters remain a simple MVP configuration.
+
+
