@@ -1,5 +1,4 @@
-"""Session-state helpers: draft configuration, the run that produced results,
-and caches keyed by the inputs that actually change the optimization."""
+"""Session-state helpers: draft configuration, active run, and LRU caches."""
 from __future__ import annotations
 
 from collections import OrderedDict
@@ -17,17 +16,21 @@ def init() -> None:
     ss.setdefault("draft_horizon", C.DEFAULT_HORIZON)
     ss.setdefault("draft_risk", "Medium")
     ss.setdefault("draft_capital", C.DEFAULT_CAPITAL)
-    ss.setdefault("run", None)             # dict describing the displayed run
-    ss.setdefault("run_cache", OrderedDict())      # (horizon, lambda) -> pipeline result
-    ss.setdefault("comparison_cache", {})  # (horizon, lambda, window) -> comparison
+    ss.setdefault("run", None)                 # active run record
+    ss.setdefault("run_cache", OrderedDict())  # (horizon, lambda) -> pipeline result
+    ss.setdefault("comparison_cache", {})      # (horizon, lambda, window) -> comparison
     ss.setdefault("running", False)
     ss.setdefault("run_requested", None)
+    ss.setdefault("navigate_to", None)
 
 
 def draft() -> dict:
     ss = st.session_state
-    return {"horizon": ss["draft_horizon"], "risk": ss["draft_risk"],
-            "capital": ss["draft_capital"]}
+    return {
+        "horizon": ss["draft_horizon"],
+        "risk": ss["draft_risk"],
+        "capital": ss["draft_capital"],
+    }
 
 
 def lam_for(risk: str) -> float:
@@ -38,9 +41,45 @@ def current_run() -> Optional[dict]:
     return st.session_state.get("run")
 
 
-def has_results() -> bool:
+def has_portfolio(key: str) -> bool:
+    """True when `key` ('portfolio_a' or 'portfolio_b') has a usable result."""
     run = current_run()
-    return bool(run and run.get("result") is not None)
+    if not run:
+        return False
+    res = run.get("result")
+    if not res:
+        return False
+    p = res.get(key)
+    return bool(p is not None and getattr(p, "usable", False))
+
+
+def has_results() -> bool:
+    """True once at least one portfolio has a usable generated result."""
+    return has_portfolio("portfolio_a") or has_portfolio("portfolio_b")
+
+
+def can_compare() -> bool:
+    """True only when both portfolios produced usable solutions."""
+    run = current_run()
+    return bool(
+        run
+        and run.get("result")
+        and run["result"].get("status") == "COMPLETE"
+        and has_portfolio("portfolio_a")
+        and has_portfolio("portfolio_b")
+    )
+
+
+def accessible_keys() -> set[str]:
+    """Page keys accessible given the current generation state."""
+    keys = {"home"}
+    if has_portfolio("portfolio_a"):
+        keys.add("stat")
+    if has_portfolio("portfolio_b"):
+        keys.add("ml")
+    if can_compare():
+        keys.add("compare")
+    return keys
 
 
 def stale_fields() -> list:
@@ -55,7 +94,7 @@ def stale_fields() -> list:
     if d["risk"] != run["risk"]:
         diffs.append("risk tolerance")
     if float(d["capital"] or 0) != float(run["capital"]):
-        diffs.append("initial capital")
+        diffs.append("investment capital")
     return diffs
 
 

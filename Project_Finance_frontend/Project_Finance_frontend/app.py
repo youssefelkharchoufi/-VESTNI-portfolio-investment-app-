@@ -34,7 +34,7 @@ from solver import solve_portfolio_model
 # BLOCK 2 — PROJECT CONFIGURATION
 # =============================================================================
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parents[2]
 
 # Team 3 historical returns dataset
 DATA_PATH = BASE_DIR / "data" / "processed" / "returns_daily.csv"

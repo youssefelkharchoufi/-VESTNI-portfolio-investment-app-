@@ -1,24 +1,38 @@
-"""Project_Finance — Streamlit entry point.   Run:  streamlit run streamlit_app.py"""
+"""VESTNI — Portfolio Intelligence | Streamlit entry point.
+
+Run:
+    python -m streamlit run streamlit_app.py
+"""
 import logging
 
 import streamlit as st
 
-st.set_page_config(page_title="Project_Finance", page_icon="◆", layout="wide",
-                   initial_sidebar_state="expanded")
+from frontend import state, theme
 
-from frontend import state, theme  # noqa: E402
-from frontend.navigation import build_pages  # noqa: E402
+_icon = str(theme.LOGO_PATH) if theme.LOGO_PATH.exists() else "◆"
+st.set_page_config(
+    page_title="VESTNI — Portfolio Intelligence",
+    page_icon=_icon,
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+from frontend.navigation import active_page_key, build_pages, render_sidebar  # noqa: E402
 
 logging.basicConfig(level=logging.INFO)
 
 theme.inject()
 state.init()
 
-pages = build_pages()
+allowed = state.accessible_keys()
+pages = build_pages(allowed=allowed)
 st.session_state["pages"] = pages
 
-with st.sidebar:
-    st.markdown('<div class="pf-brand">Project_Finance<small>Portfolio optimization</small></div>',
-                unsafe_allow_html=True)
+active_page = st.navigation(list(pages.values()), position="hidden")
 
-st.navigation(list(pages.values())).run()
+target = st.session_state.pop("navigate_to", None)
+if target and target in pages:
+    st.switch_page(pages[target])
+
+render_sidebar(pages, active_page_key(pages, active_page))
+active_page.run()

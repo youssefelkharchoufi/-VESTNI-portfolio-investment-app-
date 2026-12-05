@@ -1,75 +1,81 @@
-"""Design tokens and user-facing configuration (no financial calculations)."""
+"""VESTNI design tokens and user-facing configuration (no financial calculations)."""
 from __future__ import annotations
 
-# ---- Royal Navy & Gold palette ------------------------------------------------
-NAVY = "#0B1930"
-NAVY_2 = "#14243C"
-NAVY_CARD = "#172943"
-GOLD = "#C5A45D"
-GOLD_HI = "#D8B96E"
-IVORY = "#F5F3EE"
-WHITE = "#FFFFFF"
-BORDER = "#E5E0D5"
-TEXT = "#14243C"
-TEXT_2 = "#737C88"
-POSITIVE = "#25845A"
-NEGATIVE = "#C45151"
+# ---- VESTNI Dark Wealth-Management Palette ------------------------------------
+BG_PRIMARY = "#0D1B2A"
+SURFACE_DARK = "#142638"
+SURFACE_ALT = "#1B3044"
+SURFACE_ELEVATED = "#20374E"
+GOLD = "#D4AF37"
+GOLD_LIGHT = "#E8D58A"
+GOLD_MUTED = "#A68526"
+TEXT_PRIMARY = "#F5F5F2"
+TEXT_SECONDARY = "#AEB8C4"
+TEXT_MUTED = "#7E8C9B"
+BORDER = "#243A52"
+BORDER_SUBTLE = "#1D3247"
+BORDER_GOLD = "rgba(212, 175, 55, 0.35)"
 
-# Portfolio identity colours used in every chart: A = navy, B = gold.
-COLOR_A = NAVY
-COLOR_B = GOLD
+POSITIVE = "#34C77B"
+NEGATIVE = "#E06C75"
+WARNING = "#E8B84B"
+INFO = "#6AA8E2"
 
-# Ranked allocation palette (navy -> gold ramp, then neutrals).
+# Portfolio identity colours used across comparison & charts.
+# Portfolio A = cool institutional steel-blue; Portfolio B = VESTNI gold.
+COLOR_A = "#6AA8E2"
+COLOR_B = "#D4AF37"
+
+# Ranked allocation palette tailored for dark #142638 surfaces.
 ALLOCATION_PALETTE = [
-    "#0B1930", "#1F3A63", "#3A5A87", "#6B84A8", "#A3B2C6",
-    "#C5A45D", "#D8B96E", "#A8873F", "#8A8F98", "#BFC3C9",
+    "#D4AF37",
+    "#6AA8E2",
+    "#E8D58A",
+    "#3B82A6",
+    "#4DC492",
+    "#B68D2C",
+    "#89BCEB",
+    "#7F95AD",
+    "#C9A25E",
+    "#537394",
 ]
 
-# ---- Risk tolerance -> lambda ---------------------------------------------------
-# Objective (model.py): max  w'mu - lambda * w'Sigma w.
-# Both mu and Sigma are horizon quantities and scale (approximately) linearly with
-# the horizon, so the return/variance trade-off for a given lambda does not change
-# with the horizon: one lambda per profile, independent of the horizon.
-#
-# Calibration (relaxed problem without cardinality, box [0, 0.30], real Team 3
-# estimates, horizons 10-120): lambda = 1 gives a concentrated, return-seeking
-# portfolio (about 4 names at the 30 % cap; this is the existing app.py default);
-# lambda = 5 sits mid-frontier (volatility roughly halfway between the extremes);
-# lambda = 20 is on the minimum-variance plateau (volatility within ~2 % of the
-# floor reached at lambda = 100).  Beyond 20 the optimum barely moves.
+# ---- Risk tolerance -> lambda (PRESERVED EXACT MAPPING) -----------------------
 RISK_PROFILES = {
     "Low": {
-        "label": "Low risk tolerance",
+        "label": "Low",
+        "title": "Low Risk Tolerance",
         "lambda": 20.0,
-        "summary": "Prioritises low variance. Close to the minimum-variance portfolio.",
+        "summary": "Prioritizes stability and lower variance, close to minimum-variance.",
     },
     "Medium": {
-        "label": "Medium risk tolerance",
+        "label": "Medium",
+        "title": "Medium Risk Tolerance",
         "lambda": 5.0,
-        "summary": "Balances expected return and variance.",
+        "summary": "Balances expected return and portfolio variance.",
     },
     "High": {
-        "label": "High risk tolerance",
+        "label": "High",
+        "title": "High Risk Tolerance",
         "lambda": 1.0,
-        "summary": "Accepts more variance for higher expected return.",
+        "summary": "Accepts higher variance in pursuit of higher expected return.",
     },
 }
 RISK_ORDER = ["Low", "Medium", "High"]
 
-# ---- Horizons -------------------------------------------------------------------
+# ---- Horizons -----------------------------------------------------------------
 # Fallback only, used if the ML module cannot report its validated horizons.
-# (Team 4: training grid 10,20,30,40,60,80,100,120 + interpolation grid
-# 15,25,50,70,90,110; supported range 10-120 trading days.)
 FALLBACK_HORIZONS = [10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]
 DEFAULT_HORIZON = 20
 
-# ---- Capital ----------------------------------------------------------------------
+# ---- Capital ------------------------------------------------------------------
 CURRENCY_CODE = "USD"
 CURRENCY_SYMBOL = "$"
 DEFAULT_CAPITAL = 100_000.0
 MAX_CAPITAL = 1e12
+CAPITAL_PRESETS = [25_000.0, 100_000.0, 250_000.0, 1_000_000.0]
 
-# ---- Comparison evaluation windows (trading days; None = full history) ------------
+# ---- Comparison evaluation windows (trading days; None = full history) --------
 EVALUATION_WINDOWS = {
     "Last 3 months (63 days)": 63,
     "Last 6 months (126 days)": 126,

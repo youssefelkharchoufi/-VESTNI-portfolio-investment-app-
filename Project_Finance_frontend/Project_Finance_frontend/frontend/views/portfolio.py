@@ -1,3 +1,6 @@
+"""Screens 2 & 3 — Statistical Portfolio (A) and ML Portfolio (B)."""
+from __future__ import annotations
+
 import streamlit as st
 
 from .. import backend, charts, state
@@ -8,14 +11,16 @@ from ..tables import allocation_rows
 
 META = {
     "portfolio_a": {
-        "title": "Statistical Portfolio — Portfolio A",
-        "subtitle": "Expected returns from Team 3's historical statistics",
+        "title": "Statistical Portfolio",
+        "subtitle": "Portfolio A · Optimized using historical statistical expected returns",
         "color": C.COLOR_A,
+        "accent": "accent-blue",
     },
     "portfolio_b": {
-        "title": "Machine Learning Portfolio — Portfolio B",
-        "subtitle": "Expected returns from Team 4's machine-learning model",
+        "title": "ML Portfolio",
+        "subtitle": "Portfolio B · Optimized using machine-learning expected return forecasts",
         "color": C.COLOR_B,
+        "accent": "accent-gold",
     },
 }
 
@@ -28,140 +33,228 @@ def _sector_map() -> dict:
     return {str(t): str(s) for t, s in universe["sector"].items()}
 
 
-def _status_label(p) -> str:
-    return p.status.value.replace("_", " ").title()
+def _status_badge(p) -> tuple[str, str]:
+    label = p.status.value.replace("_", " ").title()
+    if p.usable and p.optimality_proven:
+        return f"{label} · Proven", "ok"
+    if p.usable:
+        return f"{label} · Feasible", "warn"
+    return label, "err"
 
 
 def render(key: str) -> None:
     meta = META[key]
     run = state.current_run()
-    K.identity(meta["title"], meta["subtitle"], meta["color"])
 
-    if run is None:
-        K.empty_state()
-        return
-    if run["error"] is not None:
-        K.run_error(run)
+    if state.has_results() and run is not None:
+        pill = f'{run["horizon"]}d · {run["risk"]} Risk · {F.money(run["capital"])} {C.CURRENCY_CODE}'
+        K.brand_header(status_text=pill, active=True)
+    else:
+        K.brand_header(status_text="No active portfolio", active=False)
+
+    if run is None or run.get("result") is None:
+        K.portfolio_header(meta["title"], meta["subtitle"], meta["color"], "Awaiting generation", "warn")
+        if run and run.get("error") is not None:
+            K.run_error(run)
+        else:
+            K.empty_state()
         return
 
-    K.config_strip(run)
     result = run["result"]
-    p = result[key]
-    err = result["errors"].get(key)
+    p = result.get(key)
+    err = result.get("errors", {}).get(key)
 
-    # --- No result at all (model build failed or unexpected exception) ----------
     if p is None:
-        K.notice("error", "This portfolio could not be optimized.",
-                 "The optimizer stopped before producing a result.")
-        with st.expander("Technical details"):
-            st.code(backend.sanitize(err or "No details were returned."))
+        K.portfolio_header(meta["title"], meta["subtitle"], meta["color"], "Unavailable", "err")
+        K.config_strip(run)
+        K.notice(
+            "error",
+            "This portfolio could not be generated.",
+            "The optimization engine stopped before returning a solution.",
+        )
+        with st.expander("Developer diagnostics"):
+            st.code(backend.sanitize(err or "No technical details returned."))
         return
 
-    # --- Status row: always shown, never reports success unless usable ----------
-    solver_ok = p.status.value == "OPTIMAL" and p.optimality_proven and p.usable
-    K.kpi_row([
-        ("Optimization status", _status_label(p), "Reported by CPLEX", ""),
-        ("Usable solution", "Yes" if p.usable else "No",
-         "Passed post-solve checks" if p.usable else "No result is shown", "pos" if p.usable else "neg"),
-        ("Optimality", "Proven" if p.optimality_proven else "Not proven",
-         f"MIP gap {F.pct(p.mip_gap, 4)}" if p.mip_gap is not None else None, "pos" if solver_ok else ""),
-    ])
+    badge_text, badge_tone = _status_badge(p)
+    K.portfolio_header(meta["title"], meta["subtitle"], meta["color"], badge_text, badge_tone)
+    K.config_strip(run)
 
     if not p.usable:
-        K.notice("error", "No usable solution.", p.error or "The solver did not return a validated portfolio.")
+        K.notice(
+            "error",
+            "No usable portfolio solution.",
+            p.error or "The optimizer did not return a portfolio that passed post-solve validation.",
+        )
         for w in p.warning_messages:
             K.notice("warn", w)
         return
+
     if not p.optimality_proven:
-        K.notice("warn", "Optimality was not proven.",
-                 "The solution is feasible but the solver did not confirm it is optimal.")
+        K.notice(
+            "warn",
+            "Optimality not proven within solver limits.",
+            "The displayed allocation is feasible and validated, though global optimality was not proven.",
+        )
 
-    capital = run["capital"]
-    H = run["horizon"]
+    capital = float(run["capital"])
+    H = int(run["horizon"])
 
-    st.markdown("## Key indicators")
+    # ---- Top-level KPI Cards -------------------------------------------------
     K.kpi_row([
-        (f"Expected return ({H} days)", F.pct(p.expected_return), "Model-implied, w′μ", ""),
-        (f"Volatility ({H} days)", F.pct(p.volatility), "√(w′Σw)", ""),
-        ("Variance", F.sci(p.variance), "w′Σw", ""),
-        ("Objective value", F.number(p.objective_value, 6), f"λ = {run['lam']:g}", ""),
+        (
+            f"Expected Return ({H}d)",
+            F.pct(p.expected_return),
+            f"Model-implied cumulative return over {H} trading days",
+            "gold" if key == "portfolio_b" else "",
+            meta["accent"],
+        ),
+        (
+            f"Portfolio Volatility ({H}d)",
+            F.pct(p.volatility),
+            f"Horizon standard deviation over {H} trading days",
+            "",
+            meta["accent"],
+        ),
+        (
+            "Investment Capital",
+            F.money(capital),
+            f"{C.CURRENCY_CODE} allocated across holdings",
+            "",
+            meta["accent"],
+        ),
+        (
+            "Selected Assets",
+            str(p.n_selected),
+            "Active positions in portfolio",
+            "",
+            meta["accent"],
+        ),
     ])
-    K.kpi_row([
-        ("Selected assets", str(p.n_selected), None, ""),
-        ("Solver time", F.seconds(p.solve_time_seconds), None, ""),
-        ("Initial capital", F.money(capital), C.CURRENCY_CODE, ""),
-        ("Risk aversion λ", f"{run['lam']:g}", C.RISK_PROFILES[run["risk"]]["label"], ""),
+
+    K.substrip([
+        ("Portfolio Variance (w'Σw)", F.sci(p.variance)),
+        ("Objective Value", F.number(p.objective_value, 6)),
+        ("Risk Aversion (λ)", f"{run['lam']:g} ({C.RISK_PROFILES[run['risk']]['label']})"),
+        ("Optimization Time", F.seconds(p.solve_time_seconds)),
     ])
 
     rows = allocation_rows(p, capital, _sector_map())
+    chart_rows = [
+        {
+            "ticker": r["ticker"],
+            "weight": r["weight"],
+            "amount": r["amount"],
+            "sector": r["sector"],
+            "rank": r["rank"],
+        }
+        for r in rows
+    ]
 
-    st.markdown("## Allocation")
-    c1, c2 = st.columns(2, gap="large")
-    chart_rows = [{"ticker": r["ticker"], "weight": r["weight"], "rank": r["rank"]} for r in rows]
-    with c1:
+    # ---- Visual Analytics ----------------------------------------------------
+    st.markdown("## Allocation & Weight Distribution")
+    c_left, c_right = st.columns([1.0, 1.25], gap="large")
+    with c_left:
         with st.container(border=True):
-            st.markdown("**Portfolio composition**")
+            st.markdown("**Portfolio Allocation**")
             K.vega(charts.allocation_donut(chart_rows))
-    with c2:
+    with c_right:
         with st.container(border=True):
-            st.markdown("**Assets ranked by weight**")
+            st.markdown("**Asset Weight Distribution**")
             K.vega(charts.ranked_bars(chart_rows, meta["color"]))
 
-    st.markdown("## Asset allocation")
+    # ---- Holdings Table ------------------------------------------------------
+    st.markdown("## Portfolio Holdings")
+    table_rows = [
+        {
+            "ticker": r["ticker"],
+            "sector": r["sector"],
+            "weight": F.pct(r["weight"]),
+            "amount": F.money(r["amount"], 2),
+        }
+        for r in rows
+    ]
     K.table(
-        [{"rank": str(r["rank"]), "ticker": r["ticker"], "sector": r["sector"],
-          "weight": F.pct(r["weight"]), "amount": F.money(r["amount"], 2)} for r in rows],
-        [("rank", "Rank"), ("ticker", "Asset"), ("sector", "Sector"),
-         ("weight", "Weight"), ("amount", f"Amount ({C.CURRENCY_CODE})")],
+        table_rows,
+        [
+            ("ticker", "Asset / Ticker"),
+            ("sector", "Sector"),
+            ("weight", "Portfolio Weight"),
+            ("amount", f"Investment Allocation ({C.CURRENCY_CODE})"),
+        ],
     )
-    st.caption(f"Amounts = initial capital ({F.money(capital)}) × weight. They are an illustration, "
-               "not an order to trade.")
+    total_w = sum(r["weight"] for r in rows)
+    total_amt = sum(r["amount"] for r in rows)
+    st.caption(
+        f"Total allocated: {F.pct(total_w)} ({F.money(total_amt, 2)} {C.CURRENCY_CODE}). "
+        "Dollar figures are calculated from actual solver weights × capital for illustration only."
+    )
 
+    # ---- Provenance & Material Warnings -------------------------------------
     if key == "portfolio_a":
         s = result["statistics"]
-        st.markdown("## Statistical estimation details")
-        K.kpi_row([
-            ("Observations used", f'{s["n_obs"]:,}', "Daily returns", ""),
-            ("History", f'{s["start"].date()} to {s["end"].date()}', None, ""),
-            ("Covariance method", str(s["method"]).replace("_", " ").title(), "Scaled to the horizon", ""),
+        st.markdown("## Data Provenance")
+        K.substrip([
+            ("Observations Used", f'{s["n_obs"]:,} daily returns'),
+            ("Historical Window", f'{s["start"].date()} to {s["end"].date()}'),
+            ("Covariance Method", f'{str(s["method"]).replace("_", " ").title()} ({H}d horizon)'),
         ])
     else:
-        _ml_section(result, H)
+        _render_ml_provenance(result, H)
 
     if p.warning_messages:
-        st.markdown("## Solver warnings")
+        st.markdown("## Solver Notices")
         for w in p.warning_messages:
             K.notice("warn", w)
 
-    with st.expander("Post-solve validation and solver diagnostics"):
+    with st.expander("Solver & Validation Diagnostics"):
         if p.validation is not None:
-            st.write(f'Independent post-solve checks passed: **{p.validation["passed"]}**')
-            K.table([{"c": name.replace("_", " ").capitalize(), "r": "Pass" if ok else "Fail"}
-                     for name, ok in p.validation["checks"].items()], [("c", "Check"), ("r", "Result")])
-        st.write(f"Solver status: {p.solver_status_text or 'n/a'} (code {p.solver_status_code}) · "
-                 f"nodes processed: {p.nodes_processed if p.nodes_processed is not None else 'n/a'} · "
-                 f"best bound: {F.number(p.best_bound, 6)}")
-        st.write(f"Covariance matrix fingerprint (SHA-256, shared by both portfolios): "
-                 f"`{(p.covariance_sha256 or 'n/a')[:16]}…`")
+            st.write(f'Post-solve validation checks passed: **{p.validation["passed"]}**')
+            K.table(
+                [
+                    {"c": name.replace("_", " ").capitalize(), "r": "Pass" if ok else "Fail"}
+                    for name, ok in p.validation["checks"].items()
+                ],
+                [("c", "Validation Check"), ("r", "Status")],
+            )
+        mip_txt = F.pct(p.mip_gap, 4) if p.mip_gap is not None else "n/a"
+        st.write(
+            f"Solver status: {p.solver_status_text or 'n/a'} (code {p.solver_status_code}) · "
+            f"MIP gap: {mip_txt} · Nodes: {p.nodes_processed if p.nodes_processed is not None else 'n/a'} · "
+            f"Best bound: {F.number(p.best_bound, 6)}"
+        )
+        st.write(
+            f"Shared covariance SHA-256: `{(p.covariance_sha256 or 'n/a')[:16]}…`"
+        )
 
 
-def _ml_section(result: dict, H: int) -> None:
-    ml = result["ml"]
+def _render_ml_provenance(result: dict, horizon_days: int) -> None:
+    ml = result.get("ml", {})
     meta = ml.get("metadata", {})
-    st.markdown("## Machine-learning prediction details")
+    st.markdown("## Model Provenance & Data Disclosures")
+
     if not ml.get("available"):
-        K.notice("warn", "Team 4 metadata is unavailable.", ml.get("note") or "")
+        K.notice("warn", "Model metadata unavailable.", ml.get("note") or "")
         return
+
     pred_date = meta.get("prediction_date", "n/a")
-    K.kpi_row([
-        ("Prediction date", str(pred_date), "Last date in the dataset used", ""),
-        ("Prediction horizon", f'{meta.get("prediction_horizon_trading_days", H)} trading days', None, ""),
-        ("Selected model", str(meta.get("model_name", "n/a")), f'Version {meta.get("model_version", "n/a")}', ""),
+    K.substrip([
+        ("Prediction As-Of Date", str(pred_date)),
+        ("Prediction Horizon", f'{meta.get("prediction_horizon_trading_days", horizon_days)} trading days'),
+        ("Selected Model", f'{meta.get("model_name", "n/a")} (v{meta.get("model_version", "n/a")})'),
     ])
-    for w in ml["warnings"]:
-        K.notice("warn", w)
+
+    for w in ml.get("warnings", []):
+        K.notice("warn", "Data disclosure:", w)
+
     synth = meta.get("synthetic_tickers_in_output") or []
-    if synth:
-        K.notice("info", "Synthetic assets in the universe:", ", ".join(map(str, synth)) +
-                 ". Their prices are simulated, not market data.")
-    st.caption("Predictions are model outputs as of the date above. They are not live market forecasts.")
+    if synth and not any("SYN" in w for w in ml.get("warnings", [])):
+        K.notice(
+            "info",
+            "Synthetic assets in universe:",
+            f"{', '.join(map(str, synth))} contain simulated price series rather than live market data.",
+        )
+    st.caption(
+        "Machine-learning forecasts are evaluated as of the dataset's last recorded date above and "
+        "do not guarantee future returns."
+    )

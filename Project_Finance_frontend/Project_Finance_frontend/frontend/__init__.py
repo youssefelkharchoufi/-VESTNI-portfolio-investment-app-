@@ -1,1 +1,1 @@
-"""Streamlit frontend for Project_Finance (presentation layer only)."""
+"""VESTNI — Portfolio Intelligence (Streamlit presentation layer only)."""

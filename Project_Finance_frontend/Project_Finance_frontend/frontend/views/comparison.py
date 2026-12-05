@@ -1,3 +1,7 @@
+"""Screen 4 — VESTNI Portfolio Comparison."""
+from __future__ import annotations
+
+import html
 import math
 
 import streamlit as st
@@ -9,8 +13,8 @@ from .. import formatting as F
 from ..tables import allocation_rows, overlap
 from .portfolio import _sector_map
 
-A_NAME = "Portfolio A (statistical)"
-B_NAME = "Portfolio B (machine learning)"
+A_LABEL = charts.PORTFOLIO_A_LABEL
+B_LABEL = charts.PORTFOLIO_B_LABEL
 
 
 def _comparison(run: dict, label: str):
@@ -28,28 +32,140 @@ def _comparison(run: dict, label: str):
 
 def _line_rows(d: dict, field: str, scale: float, step: int) -> list:
     rows = []
-    for tag, name in (("portfolio_a", A_NAME), ("portfolio_b", B_NAME)):
-        s = d[tag]["series"]
-        for i in range(0, len(s["dates"]), step):
-            rows.append({"date": s["dates"][i], "value": s[field][i] * scale, "portfolio": name})
-        last = len(s["dates"]) - 1
+    for tag, name in (("portfolio_a", A_LABEL), ("portfolio_b", B_LABEL)):
+        s = d[tag].get("series")
+        if not s or not s.get("dates"):
+            continue
+        dates = s["dates"]
+        vals = s[field]
+        for i in range(0, len(dates), step):
+            rows.append({"date": dates[i], "value": vals[i] * scale, "portfolio": name})
+        last = len(dates) - 1
         if last % step:
-            rows.append({"date": s["dates"][last], "value": s[field][last] * scale, "portfolio": name})
+            rows.append({"date": dates[last], "value": vals[last] * scale, "portfolio": name})
     return rows
 
 
-def render() -> None:
-    st.title("Portfolio Comparison")
-    st.markdown('<p class="pf-lead">Both portfolios share the same covariance matrix, risk aversion, '
-                'asset universe and constraints. Only the expected returns differ.</p>',
-                unsafe_allow_html=True)
+def _cmp_card_html(title: str, val_a: str, val_b: str, delta_text: str) -> str:
+    return (
+        f'<div class="v-cmp-card">'
+        f'<div class="v-cmp-title">{html.escape(title)}</div>'
+        f'<div class="v-cmp-pair">'
+        f'<div class="v-cmp-side"><div class="tag a">A · Statistical</div>'
+        f'<div class="num">{html.escape(val_a)}</div></div>'
+        f'<div class="v-cmp-side"><div class="tag b">B · ML</div>'
+        f'<div class="num">{html.escape(val_b)}</div></div>'
+        f'</div>'
+        f'<div class="v-cmp-delta">{html.escape(delta_text)}</div>'
+        f'</div>'
+    )
 
+
+def _render_insights(pa, pb, ov: dict, comp_dict: dict | None, horizon: int) -> None:
+    cards = []
+
+    if pa.expected_return is not None and pb.expected_return is not None:
+        diff_er = pb.expected_return - pa.expected_return
+        if abs(diff_er) < 1e-12:
+            body = f"Both strategies project virtually identical {horizon}-day expected returns ({F.pct(pa.expected_return)})."
+        elif diff_er > 0:
+            body = (
+                f"Portfolio B (ML) projects a higher {horizon}-day expected return "
+                f"({F.pct(pb.expected_return)} vs {F.pct(pa.expected_return)}, {diff_er * 100:+.2f} pp)."
+            )
+        else:
+            body = (
+                f"Portfolio A (Statistical) projects a higher {horizon}-day expected return "
+                f"({F.pct(pa.expected_return)} vs {F.pct(pb.expected_return)}, {-diff_er * 100:+.2f} pp)."
+            )
+        cards.append(("Expected Return Trade-Off", body, "Model-implied from each strategy's return forecast."))
+
+    if pa.volatility is not None and pb.volatility is not None:
+        diff_vol = pb.volatility - pa.volatility
+        if abs(diff_vol) < 1e-12:
+            body = f"Both portfolios exhibit nearly identical {horizon}-day model volatility ({F.pct(pa.volatility)})."
+        elif diff_vol < 0:
+            body = (
+                f"Portfolio B (ML) carries lower {horizon}-day model volatility "
+                f"({F.pct(pb.volatility)} vs {F.pct(pa.volatility)}, {diff_vol * 100:+.2f} pp)."
+            )
+        else:
+            body = (
+                f"Portfolio A (Statistical) carries lower {horizon}-day model volatility "
+                f"({F.pct(pa.volatility)} vs {F.pct(pb.volatility)}, {-diff_vol * 100:+.2f} pp)."
+            )
+        cards.append(("Portfolio Volatility", body, "Measured under the shared covariance matrix."))
+
+    n_common = len(ov["common"])
+    n_only_a = len(ov["only_a"])
+    n_only_b = len(ov["only_b"])
+    if n_common == 0:
+        alloc_body = (
+            f"The two strategies hold completely distinct sets of assets "
+            f"({n_only_a} unique to A, {n_only_b} unique to B)."
+        )
+    else:
+        alloc_body = (
+            f"{n_common} asset(s) appear in both portfolios ({', '.join(ov['common'])}), "
+            f"with {n_only_a} unique to Statistical and {n_only_b} unique to ML."
+        )
+    cards.append(("Holdings Overlap", alloc_body, "Differences stem solely from return expectations."))
+
+    if comp_dict is not None:
+        ma = comp_dict["portfolio_a"]["metrics"]
+        mb = comp_dict["portfolio_b"]["metrics"]
+        md = comp_dict["metadata"]
+        ra_ret, rb_ret = ma.get("realized_return"), mb.get("realized_return")
+        sa, sb = ma.get("sharpe_ratio"), mb.get("sharpe_ratio")
+        if ra_ret is not None and rb_ret is not None:
+            leader = "Portfolio A (Statistical)" if ra_ret >= rb_ret else "Portfolio B (ML)"
+            sharpe_part = (
+                f" Sharpe ratios: {F.number(sa, 2)} (A) vs {F.number(sb, 2)} (B)."
+                if sa is not None and sb is not None
+                else ""
+            )
+            oos_note = (
+                "Out-of-sample window."
+                if md.get("out_of_sample_verified")
+                else "In-sample historical replay (not independent out-of-sample evidence)."
+            )
+            cards.append((
+                "Historical Replay",
+                f"Over {md['evaluation_start']} to {md['evaluation_end']}, {leader} recorded higher "
+                f"cumulative realized return ({F.pct(ra_ret)} vs {F.pct(rb_ret)}).{sharpe_part}",
+                oos_note,
+            ))
+
+    blocks = "".join(
+        f'<div class="v-insight"><div class="k">{html.escape(k)}</div>'
+        f'<div class="body">{html.escape(b)}</div>'
+        f'<div class="note">{html.escape(n)}</div></div>'
+        for k, b, n in cards
+    )
+    st.markdown(f'<div class="v-insight-grid">{blocks}</div>', unsafe_allow_html=True)
+
+
+def render() -> None:
     run = state.current_run()
-    if run is None:
-        K.empty_state()
-        return
-    if run["error"] is not None:
-        K.run_error(run)
+    if state.has_results() and run is not None:
+        pill = f'{run["horizon"]}d · {run["risk"]} Risk · {F.money(run["capital"])} {C.CURRENCY_CODE}'
+        K.brand_header(status_text=pill, active=True)
+    else:
+        K.brand_header(status_text="Comparison unavailable", active=False)
+
+    K.portfolio_header(
+        "Compare your portfolios.",
+        "Explore the differences between statistical and machine-learning strategies.",
+        C.GOLD,
+        "Side-by-Side Analysis",
+        "ok" if state.can_compare() else "warn",
+    )
+
+    if run is None or run.get("result") is None:
+        if run and run.get("error") is not None:
+            K.run_error(run)
+        else:
+            K.empty_state()
         return
 
     K.config_strip(run)
@@ -57,130 +173,219 @@ def render() -> None:
     pa, pb = result["portfolio_a"], result["portfolio_b"]
 
     if result["status"] != "COMPLETE":
-        K.notice("error", "The comparison is unavailable.",
-                 "It needs a usable solution for both portfolios. No comparison is shown from a single portfolio.")
-        for label, p, k in (("Portfolio A", pa, "portfolio_a"), ("Portfolio B", pb, "portfolio_b")):
+        K.notice(
+            "error",
+            "Portfolio comparison is unavailable.",
+            "Both Portfolio A and Portfolio B require a usable solution for comparison.",
+        )
+        for label, p, k in (("Statistical Portfolio", pa, "portfolio_a"), ("ML Portfolio", pb, "portfolio_b")):
             if p is None or not p.usable:
                 reason = (p.error if p is not None else result["errors"].get(k)) or "No usable solution."
                 K.notice("warn", f"{label}:", backend.sanitize(str(reason)))
         return
 
-    same_sigma = pa.covariance_sha256 == pb.covariance_sha256 and pa.risk_aversion == pb.risk_aversion
-    if same_sigma:
-        K.notice("ok", "Identical conditions confirmed.",
-                 f"Both portfolios used the same covariance matrix and λ = {pa.risk_aversion:g}.")
+    same_conditions = (
+        pa.covariance_sha256 == pb.covariance_sha256
+        and pa.risk_aversion == pb.risk_aversion
+    )
+    if same_conditions:
+        K.notice(
+            "ok",
+            "Identical optimization conditions confirmed.",
+            f"Shared 112-asset universe, covariance matrix, constraints, and λ = {pa.risk_aversion:g}.",
+        )
     else:
-        K.notice("error", "The two portfolios do not share identical inputs.", "Do not interpret this comparison.")
+        K.notice(
+            "error",
+            "Portfolio inputs do not match.",
+            "Do not interpret this comparison because covariance or risk aversion differed.",
+        )
 
-    # ---- 1. Model-implied (ex ante) ------------------------------------------------
-    H = run["horizon"]
-    st.markdown("## What each optimization expects")
-    st.caption(f"Model-implied figures over {H} trading days, from the expected returns each portfolio was built on.")
+    H = int(run["horizon"])
 
-    def row(label, fa, fb, a, b, signed_fmt):
-        diff = None if a is None or b is None else b - a
-        return {"m": label, "a": fa, "b": fb, "d": signed_fmt(diff)}
+    # ---- 1. Main Comparison Cards (Ex-Ante Model-Implied) --------------------
+    st.markdown(f"## Expected Characteristics ({H} Trading Days)")
+    diff_er = None if pa.expected_return is None or pb.expected_return is None else pb.expected_return - pa.expected_return
+    diff_vol = None if pa.volatility is None or pb.volatility is None else pb.volatility - pa.volatility
+    diff_var = None if pa.variance is None or pb.variance is None else pb.variance - pa.variance
+    diff_n = None if pa.n_selected is None or pb.n_selected is None else pb.n_selected - pa.n_selected
 
-    pct_d = lambda x: F.NA if x is None else f"{x * 100:+.2f} pp"
-    K.table([
-        row("Expected return", F.pct(pa.expected_return), F.pct(pb.expected_return),
-            pa.expected_return, pb.expected_return, pct_d),
-        row("Volatility", F.pct(pa.volatility), F.pct(pb.volatility), pa.volatility, pb.volatility, pct_d),
-        row("Variance", F.sci(pa.variance), F.sci(pb.variance), pa.variance, pb.variance,
-            lambda x: F.NA if x is None else f"{x:+.3e}"),
-        row("Objective value", F.number(pa.objective_value, 6), F.number(pb.objective_value, 6),
-            pa.objective_value, pb.objective_value, lambda x: F.number(x, 6, signed=True)),
-        row("Selected assets", str(pa.n_selected), str(pb.n_selected), pa.n_selected, pb.n_selected,
-            lambda x: F.NA if x is None else f"{x:+d}"),
-        row("Solver time", F.seconds(pa.solve_time_seconds), F.seconds(pb.solve_time_seconds),
-            pa.solve_time_seconds, pb.solve_time_seconds,
-            lambda x: F.NA if x is None else f"{x:+.2f} s"),
-    ], [("m", "Metric"), ("a", "Portfolio A"), ("b", "Portfolio B"), ("d", "B − A")])
-    st.caption("A higher expected return for one portfolio reflects its inputs, not proof of better results. "
-               "The machine-learning forecast is a different estimate of the same future, not a measurement of it.")
+    cmp_cards = "".join([
+        _cmp_card_html(
+            "Expected Return",
+            F.pct(pa.expected_return),
+            F.pct(pb.expected_return),
+            f"B − A: {F.NA if diff_er is None else f'{diff_er * 100:+.2f} pp'}",
+        ),
+        _cmp_card_html(
+            "Volatility",
+            F.pct(pa.volatility),
+            F.pct(pb.volatility),
+            f"B − A: {F.NA if diff_vol is None else f'{diff_vol * 100:+.2f} pp'}",
+        ),
+        _cmp_card_html(
+            "Variance",
+            F.sci(pa.variance),
+            F.sci(pb.variance),
+            f"B − A: {F.NA if diff_var is None else f'{diff_var:+.3e}'}",
+        ),
+        _cmp_card_html(
+            "Selected Assets",
+            str(pa.n_selected),
+            str(pb.n_selected),
+            f"B − A: {F.NA if diff_n is None else f'{diff_n:+d}'}",
+        ),
+    ])
+    st.markdown(f'<div class="v-cmp-grid">{cmp_cards}</div>', unsafe_allow_html=True)
 
-    # ---- 2. Holdings -----------------------------------------------------------------
-    st.markdown("## Holdings")
+    # ---- 2. Allocation & Holdings Comparison ---------------------------------
+    st.markdown("## Allocation & Holdings Comparison")
     sectors = _sector_map()
     ra = allocation_rows(pa, run["capital"], sectors)
     rb = allocation_rows(pb, run["capital"], sectors)
     ov = overlap(ra, rb)
+
     K.kpi_row([
-        ("Assets in both", str(len(ov["common"])), ", ".join(ov["common"]) or "None", ""),
-        ("Only in Portfolio A", str(len(ov["only_a"])), ", ".join(ov["only_a"]) or "None", ""),
-        ("Only in Portfolio B", str(len(ov["only_b"])), ", ".join(ov["only_b"]) or "None", ""),
+        ("Shared Assets", str(len(ov["common"])), ", ".join(ov["common"]) or "None", "", "accent-gold"),
+        ("Unique to Statistical (A)", str(len(ov["only_a"])), ", ".join(ov["only_a"]) or "None", "", "accent-blue"),
+        ("Unique to ML (B)", str(len(ov["only_b"])), ", ".join(ov["only_b"]) or "None", "", "accent-gold"),
     ])
+
     wa = {r["ticker"]: r["weight"] for r in ra}
     wb = {r["ticker"]: r["weight"] for r in rb}
-    tickers = sorted(set(wa) | set(wb), key=lambda t: -max(wa.get(t, 0), wb.get(t, 0)))
+    tickers = sorted(set(wa) | set(wb), key=lambda t: -max(wa.get(t, 0.0), wb.get(t, 0.0)))
+
     wrows = []
     for t in tickers:
-        wrows.append({"ticker": t, "portfolio": A_NAME, "weight": wa.get(t, 0.0)})
-        wrows.append({"ticker": t, "portfolio": B_NAME, "weight": wb.get(t, 0.0)})
-    with st.container(border=True):
-        K.vega(charts.weights_comparison(wrows, tickers))
-    K.table([{"t": t, "s": sectors.get(t, "n/a"), "a": F.pct(wa[t]) if t in wa else "—",
-              "b": F.pct(wb[t]) if t in wb else "—"} for t in tickers],
-            [("t", "Asset"), ("s", "Sector"), ("a", "Weight in A"), ("b", "Weight in B")])
+        wrows.append({"ticker": t, "portfolio": A_LABEL, "weight": wa.get(t, 0.0)})
+        wrows.append({"ticker": t, "portfolio": B_LABEL, "weight": wb.get(t, 0.0)})
 
-    # ---- 3. Realized performance --------------------------------------------------
-    st.markdown("## Realized historical performance")
+    st.write("")
+    with st.container(border=True):
+        st.markdown("**Side-by-Side Asset Weights**")
+        K.vega(charts.weights_comparison(wrows, tickers))
+
+    K.table(
+        [
+            {
+                "t": t,
+                "s": sectors.get(t, "n/a"),
+                "a": F.pct(wa[t]) if t in wa else "—",
+                "b": F.pct(wb[t]) if t in wb else "—",
+                "d": f"{(wb.get(t, 0.0) - wa.get(t, 0.0)) * 100:+.2f} pp",
+            }
+            for t in tickers
+        ],
+        [
+            ("t", "Asset / Ticker"),
+            ("s", "Sector"),
+            ("a", "Statistical (A)"),
+            ("b", "ML (B)"),
+            ("d", "Difference (B − A)"),
+        ],
+    )
+
+    # ---- 3. Realized Historical Performance (comparaison.py) -----------------
+    st.markdown("## Realized Historical Performance")
     labels = list(C.EVALUATION_WINDOWS)
-    label = st.selectbox("Evaluation window", labels, index=labels.index(C.DEFAULT_WINDOW),
-                         help="Ends at the last date in the historical dataset.")
+    label = st.selectbox(
+        "Evaluation window",
+        labels,
+        index=labels.index(C.DEFAULT_WINDOW),
+        help="Evaluates fixed target weights up to the final date in the historical dataset.",
+    )
     comp, err = _comparison(run, label)
     if err is not None:
         K.run_error({"error": err})
+        st.markdown("## Key Investor Insights")
+        _render_insights(pa, pb, ov, None, H)
         return
 
     d = comp.to_dict()
     md = d["metadata"]
-    if not md.get("out_of_sample_verified"):
-        K.notice("warn", "In-sample evaluation.",
-                 "Both portfolios were built from data that include this window, so these results describe "
-                 "the past fit of each portfolio and are not out-of-sample evidence of skill.")
-    st.caption(f'{md["observation_count"]:,} daily observations from {md["evaluation_start"]} to '
-               f'{md["evaluation_end"]}. {md["rebalancing_method"]}')
 
-    metrics_a, metrics_b = d["portfolio_a"]["metrics"], d["portfolio_b"]["metrics"]
-    diffs, favours = d["comparison"]["differences"], d["comparison"]["favours"]
+    if not md.get("out_of_sample_verified"):
+        K.notice(
+            "warn",
+            "In-sample historical evaluation.",
+            "Both portfolios were constructed using data overlapping this window. "
+            "Realized results illustrate historical behavior rather than out-of-sample forecasting skill.",
+        )
+
+    st.caption(
+        f'{md["observation_count"]:,} daily observations ({md["evaluation_start"]} to '
+        f'{md["evaluation_end"]}). {md["rebalancing_method"]}'
+    )
+
+    metrics_a = d["portfolio_a"]["metrics"]
+    metrics_b = d["portfolio_b"]["metrics"]
+    diffs = d["comparison"]["differences"]
+    favours = d["comparison"]["favours"]
     reading = d["comparison"]["interpretation"]
-    fav_text = {"A": "Portfolio A", "B": "Portfolio B", "tie": "Tie", None: F.NA}
-    K.table([{"m": C.METRIC_LABELS.get(n, n), "a": F.metric_value(n, metrics_a[n]),
-              "b": F.metric_value(n, metrics_b[n]), "d": F.metric_delta(n, diffs.get(n)),
-              "f": fav_text.get(favours.get(n), F.NA), "r": reading.get(n, "")}
-             for n in metrics_a],
-            [("m", "Metric"), ("a", "Portfolio A"), ("b", "Portfolio B"), ("d", "A − B"),
-             ("f", "Favours"), ("r", "How to read")])
-    for tag, name in (("portfolio_a", "Portfolio A"), ("portfolio_b", "Portfolio B")):
+    fav_text = {"A": "Statistical (A)", "B": "ML (B)", "tie": "Tie", None: F.NA}
+
+    K.table(
+        [
+            {
+                "m": C.METRIC_LABELS.get(n, n),
+                "a": F.metric_value(n, metrics_a[n]),
+                "b": F.metric_value(n, metrics_b[n]),
+                "d": F.metric_delta(n, diffs.get(n)),
+                "f": fav_text.get(favours.get(n), F.NA),
+                "r": reading.get(n, ""),
+            }
+            for n in metrics_a
+        ],
+        [
+            ("m", "Metric"),
+            ("a", "Statistical (A)"),
+            ("b", "ML (B)"),
+            ("d", "A − B"),
+            ("f", "Higher / Lower Edge"),
+            ("r", "Reading"),
+        ],
+    )
+
+    for tag, name in (("portfolio_a", "Statistical Portfolio"), ("portfolio_b", "ML Portfolio")):
         for metric, reason in d[tag]["unavailable_metrics"].items():
             K.notice("warn", f"{name}: {C.METRIC_LABELS.get(metric, metric)} unavailable.", reason)
-    st.caption("“Favours” only says which portfolio had the better value on that single metric over this window. "
-               "It is not an overall verdict.")
 
-    n = len(d["portfolio_a"]["series"]["dates"])
-    step = max(1, math.ceil(n / 1200))
-    st.markdown("### Growth of your initial capital")
-    with st.container(border=True):
-        K.vega(charts.two_line_chart(_line_rows(d, "wealth", run["capital"], step),
-                                     f"Value ({C.CURRENCY_CODE})", "$,.0f"))
-    st.caption("Hypothetical: fixed target weights restored every trading day, no costs, no taxes.")
-    st.markdown("### Drawdown")
-    with st.container(border=True):
-        K.vega(charts.two_line_chart(_line_rows(d, "drawdown", 1.0, step), "Drawdown", ".0%"))
+    series_a = d["portfolio_a"].get("series")
+    series_b = d["portfolio_b"].get("series")
+    if series_a and series_b and series_a.get("dates"):
+        n = len(series_a["dates"])
+        step = max(1, math.ceil(n / 1200))
+        g_col, d_col = st.columns(2, gap="large")
+        with g_col:
+            with st.container(border=True):
+                st.markdown("**Growth of Investment Capital**")
+                K.vega(
+                    charts.two_line_chart(
+                        _line_rows(d, "wealth", float(run["capital"]), step),
+                        f"Portfolio Value ({C.CURRENCY_CODE})",
+                        "$,.0f",
+                    )
+                )
+        with d_col:
+            with st.container(border=True):
+                st.markdown("**Historical Drawdown**")
+                K.vega(
+                    charts.two_line_chart(
+                        _line_rows(d, "drawdown", 1.0, step),
+                        "Drawdown",
+                        ".0%",
+                    )
+                )
+        st.caption("Hypothetical daily-rebalanced replay of fixed weights; excludes transaction costs and taxes.")
+    else:
+        K.notice("info", "Time-series charts unavailable.", "Historical return series were not returned for this window.")
 
-    # ---- 4. Interpretation and warnings --------------------------------------------
-    with st.expander("How to read these results", expanded=True):
-        st.markdown(
-            "- **Expected** figures are forecasts built into each optimization. **Realized** figures "
-            "replay the chosen weights over past data. They answer different questions.\n"
-            "- A higher expected return does not make a portfolio better; it reflects the estimator used.\n"
-            "- Realized results here are historical and do not guarantee future returns.\n"
-            "- The dataset covers current large-cap companies (survivorship bias) and includes two "
-            "synthetic assets; both affect the two portfolios alike.")
-    if md.get("warnings"):
-        st.markdown("### Warnings from the comparison")
-        for w in md["warnings"]:
-            K.notice("warn", w)
+    # ---- 4. Investor Insights ------------------------------------------------
+    st.markdown("## Key Investor Insights")
+    _render_insights(pa, pb, ov, d, H)
+
+    # ---- 5. Genuine Comparison Warnings & Notes ------------------------------
+    for w in md.get("warnings", []):
+        K.notice("warn", "Comparison note:", w)
     for note in md.get("data_notes", []):
-        K.notice("info", note)
+        K.notice("info", "Dataset note:", note)
