@@ -86,13 +86,23 @@ def test_chart_specs_are_json_serialisable():
     import json
 
     rows = [{"ticker": "A", "weight": 0.6, "rank": 1}, {"ticker": "B", "weight": 0.4, "rank": 2}]
-    for spec in (
-        charts.allocation_donut(rows),
-        charts.ranked_bars(rows, "#D4AF37"),
-        charts.weights_comparison([{"ticker": "A", "portfolio": "x", "weight": 0.1}], ["A"]),
-        charts.two_line_chart([{"date": "2020-01-01", "value": 1, "portfolio": "x"}], "t", ".2f"),
-    ):
-        json.dumps(spec)
+    for mode in ("dark", "light"):
+        for spec in (
+            charts.allocation_donut(rows, mode=mode),
+            charts.ranked_bars(rows, "#D4AF37", mode=mode),
+            charts.weights_comparison([{"ticker": "A", "portfolio": "x", "weight": 0.1}], ["A"], mode=mode),
+            charts.two_line_chart([{"date": "2020-01-01", "value": 1, "portfolio": "x"}], "t", ".2f", mode=mode),
+        ):
+            json.dumps(spec)
+
+
+def test_theme_palettes_cover_dark_and_light():
+    assert set(C.THEMES) == {"dark", "light"}
+    for mode in ("dark", "light"):
+        p = C.palette(mode)
+        for key in ("bg", "surface", "surface_alt", "sidebar_bg", "text", "text_2", "gold", "color_a", "color_b"):
+            assert p[key]
+        assert p["color_a"] != p["color_b"]
 
 
 # ------------------------------------------------------- integration tests

@@ -13,9 +13,6 @@ from .. import formatting as F
 from ..tables import allocation_rows, overlap
 from .portfolio import _sector_map
 
-A_LABEL = charts.PORTFOLIO_A_LABEL
-B_LABEL = charts.PORTFOLIO_B_LABEL
-
 
 def _comparison(run: dict, label: str):
     cache = st.session_state["comparison_cache"]
@@ -30,20 +27,24 @@ def _comparison(run: dict, label: str):
     return comp, None
 
 
-def _line_rows(d: dict, field: str, scale: float, step: int) -> list:
-    rows = []
-    for tag, name in (("portfolio_a", A_LABEL), ("portfolio_b", B_LABEL)):
-        s = d[tag].get("series")
-        if not s or not s.get("dates"):
-            continue
-        dates = s["dates"]
-        vals = s[field]
-        for i in range(0, len(dates), step):
-            rows.append({"date": dates[i], "value": vals[i] * scale, "portfolio": name})
-        last = len(dates) - 1
-        if last % step:
-            rows.append({"date": dates[last], "value": vals[last] * scale, "portfolio": name})
-    return rows
+def _sampled_series(d: dict, field: str, scale: float, step: int) -> tuple[list[str], list[float], list[float]]:
+    sa = d["portfolio_a"].get("series") or {}
+    sb = d["portfolio_b"].get("series") or {}
+    dates = sa.get("dates") or []
+    va = sa.get(field) or []
+    vb = sb.get(field) or []
+    n = min(len(dates), len(va), len(vb))
+    if n == 0:
+        return [], [], []
+
+    idxs = list(range(0, n, step))
+    if idxs[-1] != n - 1:
+        idxs.append(n - 1)
+    return (
+        [dates[i] for i in idxs],
+        [float(va[i]) * scale for i in idxs],
+        [float(vb[i]) * scale for i in idxs],
+    )
 
 
 def _cmp_card_html(title: str, val_a: str, val_b: str, delta_text: str) -> str:
@@ -142,11 +143,14 @@ def _render_insights(pa, pb, ov: dict, comp_dict: dict | None, horizon: int) -> 
         f'<div class="note">{html.escape(n)}</div></div>'
         for k, b, n in cards
     )
-    st.markdown(f'<div class="v-insight-grid">{blocks}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="v-insight-grid v-reveal v-delay-2">{blocks}</div>', unsafe_allow_html=True)
 
 
 def render() -> None:
+    mode = state.theme_mode()
+    pal = C.palette(mode)
     run = state.current_run()
+
     if state.has_results() and run is not None:
         pill = f'{run["horizon"]}d · {run["risk"]} Risk · {F.money(run["capital"])} {C.CURRENCY_CODE}'
         K.brand_header(status_text=pill, active=True)
@@ -156,7 +160,7 @@ def render() -> None:
     K.portfolio_header(
         "Compare your portfolios.",
         "Explore the differences between statistical and machine-learning strategies.",
-        C.GOLD,
+        pal["gold"],
         "Side-by-Side Analysis",
         "ok" if state.can_compare() else "warn",
     )
@@ -202,6 +206,7 @@ def render() -> None:
         )
 
     H = int(run["horizon"])
+    anim_base = state.should_animate(("compare_base", run["key"], run["capital"], id(result)))
 
     # ---- 1. Main Comparison Cards (Ex-Ante Model-Implied) --------------------
     st.markdown(f"## Expected Characteristics ({H} Trading Days)")
@@ -236,7 +241,8 @@ def render() -> None:
             f"B − A: {F.NA if diff_n is None else f'{diff_n:+d}'}",
         ),
     ])
-    st.markdown(f'<div class="v-cmp-grid">{cmp_cards}</div>', unsafe_allow_html=True)
+    cls_grid = "v-cmp-grid v-reveal" if anim_base else "v-cmp-grid"
+    st.markdown(f'<div class="{cls_grid}">{cmp_cards}</div>', unsafe_allow_html=True)
 
     # ---- 2. Allocation & Holdings Comparison ---------------------------------
     st.markdown("## Allocation & Holdings Comparison")
@@ -245,25 +251,23 @@ def render() -> None:
     rb = allocation_rows(pb, run["capital"], sectors)
     ov = overlap(ra, rb)
 
-    K.kpi_row([
-        ("Shared Assets", str(len(ov["common"])), ", ".join(ov["common"]) or "None", "", "accent-gold"),
-        ("Unique to Statistical (A)", str(len(ov["only_a"])), ", ".join(ov["only_a"]) or "None", "", "accent-blue"),
-        ("Unique to ML (B)", str(len(ov["only_b"])), ", ".join(ov["only_b"]) or "None", "", "accent-gold"),
-    ])
+    K.kpi_row(
+        [
+            ("Shared Assets", str(len(ov["common"])), ", ".join(ov["common"]) or "None", "", "accent-gold"),
+            ("Unique to Statistical (A)", str(len(ov["only_a"])), ", ".join(ov["only_a"]) or "None", "", "accent-blue"),
+            ("Unique to ML (B)", str(len(ov["only_b"])), ", ".join(ov["only_b"]) or "None", "", "accent-gold"),
+        ],
+        animate=anim_base,
+    )
 
     wa = {r["ticker"]: r["weight"] for r in ra}
     wb = {r["ticker"]: r["weight"] for r in rb}
     tickers = sorted(set(wa) | set(wb), key=lambda t: -max(wa.get(t, 0.0), wb.get(t, 0.0)))
 
-    wrows = []
-    for t in tickers:
-        wrows.append({"ticker": t, "portfolio": A_LABEL, "weight": wa.get(t, 0.0)})
-        wrows.append({"ticker": t, "portfolio": B_LABEL, "weight": wb.get(t, 0.0)})
-
     st.write("")
     with st.container(border=True):
         st.markdown("**Side-by-Side Asset Weights**")
-        K.vega(charts.weights_comparison(wrows, tickers))
+        charts.render_weights_comparison(wa, wb, tickers, mode=mode, animate=anim_base)
 
     K.table(
         [
@@ -283,6 +287,8 @@ def render() -> None:
             ("b", "ML (B)"),
             ("d", "Difference (B − A)"),
         ],
+        numeric_cols=("a", "b", "d"),
+        animate=anim_base,
     )
 
     # ---- 3. Realized Historical Performance (comparaison.py) -----------------
@@ -301,6 +307,7 @@ def render() -> None:
         _render_insights(pa, pb, ov, None, H)
         return
 
+    anim_hist = state.should_animate(("compare_hist", run["key"], label, id(result)))
     d = comp.to_dict()
     md = d["metadata"]
 
@@ -344,6 +351,8 @@ def render() -> None:
             ("f", "Higher / Lower Edge"),
             ("r", "Reading"),
         ],
+        numeric_cols=("a", "b", "d"),
+        animate=anim_hist,
     )
 
     for tag, name in (("portfolio_a", "Statistical Portfolio"), ("portfolio_b", "ML Portfolio")):
@@ -354,28 +363,18 @@ def render() -> None:
     series_b = d["portfolio_b"].get("series")
     if series_a and series_b and series_a.get("dates"):
         n = len(series_a["dates"])
-        step = max(1, math.ceil(n / 1200))
+        step = max(1, math.ceil(n / 260))
+        w_dates, w_a, w_b = _sampled_series(d, "wealth", float(run["capital"]), step)
+        dd_dates, dd_a, dd_b = _sampled_series(d, "drawdown", 1.0, step)
         g_col, d_col = st.columns(2, gap="large")
         with g_col:
             with st.container(border=True):
                 st.markdown("**Growth of Investment Capital**")
-                K.vega(
-                    charts.two_line_chart(
-                        _line_rows(d, "wealth", float(run["capital"]), step),
-                        f"Portfolio Value ({C.CURRENCY_CODE})",
-                        "$,.0f",
-                    )
-                )
+                charts.render_two_line_chart(w_dates, w_a, w_b, y_kind="money", mode=mode, animate=anim_hist)
         with d_col:
             with st.container(border=True):
                 st.markdown("**Historical Drawdown**")
-                K.vega(
-                    charts.two_line_chart(
-                        _line_rows(d, "drawdown", 1.0, step),
-                        "Drawdown",
-                        ".0%",
-                    )
-                )
+                charts.render_two_line_chart(dd_dates, dd_a, dd_b, y_kind="pct", mode=mode, animate=anim_hist)
         st.caption("Hypothetical daily-rebalanced replay of fixed weights; excludes transaction costs and taxes.")
     else:
         K.notice("info", "Time-series charts unavailable.", "Historical return series were not returned for this window.")

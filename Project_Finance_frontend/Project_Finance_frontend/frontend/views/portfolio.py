@@ -9,20 +9,24 @@ from .. import config as C
 from .. import formatting as F
 from ..tables import allocation_rows
 
-META = {
-    "portfolio_a": {
-        "title": "Statistical Portfolio",
-        "subtitle": "Portfolio A · Optimized using historical statistical expected returns",
-        "color": C.COLOR_A,
-        "accent": "accent-blue",
-    },
-    "portfolio_b": {
+
+def _meta_for(key: str, mode: str) -> dict:
+    pal = C.palette(mode)
+    if key == "portfolio_a":
+        return {
+            "title": "Statistical Portfolio",
+            "subtitle": "Portfolio A · Optimized using historical statistical expected returns",
+            "color": pal["color_a"],
+            "role": "a",
+            "accent": "accent-blue",
+        }
+    return {
         "title": "ML Portfolio",
         "subtitle": "Portfolio B · Optimized using machine-learning expected return forecasts",
-        "color": C.COLOR_B,
+        "color": pal["color_b"],
+        "role": "b",
         "accent": "accent-gold",
-    },
-}
+    }
 
 
 @st.cache_data(show_spinner=False)
@@ -43,7 +47,8 @@ def _status_badge(p) -> tuple[str, str]:
 
 
 def render(key: str) -> None:
-    meta = META[key]
+    mode = state.theme_mode()
+    meta = _meta_for(key, mode)
     run = state.current_run()
 
     if state.has_results() and run is not None:
@@ -99,38 +104,42 @@ def render(key: str) -> None:
 
     capital = float(run["capital"])
     H = int(run["horizon"])
+    animate = state.should_animate((key, run["key"], capital, id(result)))
 
     # ---- Top-level KPI Cards -------------------------------------------------
-    K.kpi_row([
-        (
-            f"Expected Return ({H}d)",
-            F.pct(p.expected_return),
-            f"Model-implied cumulative return over {H} trading days",
-            "gold" if key == "portfolio_b" else "",
-            meta["accent"],
-        ),
-        (
-            f"Portfolio Volatility ({H}d)",
-            F.pct(p.volatility),
-            f"Horizon standard deviation over {H} trading days",
-            "",
-            meta["accent"],
-        ),
-        (
-            "Investment Capital",
-            F.money(capital),
-            f"{C.CURRENCY_CODE} allocated across holdings",
-            "",
-            meta["accent"],
-        ),
-        (
-            "Selected Assets",
-            str(p.n_selected),
-            "Active positions in portfolio",
-            "",
-            meta["accent"],
-        ),
-    ])
+    K.kpi_row(
+        [
+            (
+                f"Expected Return ({H}d)",
+                F.pct(p.expected_return),
+                f"Model-implied cumulative return over {H} trading days",
+                "gold" if key == "portfolio_b" else "",
+                meta["accent"],
+            ),
+            (
+                f"Portfolio Volatility ({H}d)",
+                F.pct(p.volatility),
+                f"Horizon standard deviation over {H} trading days",
+                "",
+                meta["accent"],
+            ),
+            (
+                "Investment Capital",
+                F.money(capital),
+                f"{C.CURRENCY_CODE} allocated across holdings",
+                "",
+                meta["accent"],
+            ),
+            (
+                "Selected Assets",
+                str(p.n_selected),
+                "Active positions in portfolio",
+                "",
+                meta["accent"],
+            ),
+        ],
+        animate=animate,
+    )
 
     K.substrip([
         ("Portfolio Variance (w'Σw)", F.sci(p.variance)),
@@ -151,17 +160,17 @@ def render(key: str) -> None:
         for r in rows
     ]
 
-    # ---- Visual Analytics ----------------------------------------------------
+    # ---- Visual Analytics (Animated SVG Charts) ------------------------------
     st.markdown("## Allocation & Weight Distribution")
     c_left, c_right = st.columns([1.0, 1.25], gap="large")
     with c_left:
         with st.container(border=True):
             st.markdown("**Portfolio Allocation**")
-            K.vega(charts.allocation_donut(chart_rows))
+            charts.render_allocation_donut(chart_rows, mode=mode, animate=animate)
     with c_right:
         with st.container(border=True):
             st.markdown("**Asset Weight Distribution**")
-            K.vega(charts.ranked_bars(chart_rows, meta["color"]))
+            charts.render_ranked_bars(chart_rows, color_role=meta["role"], mode=mode, animate=animate)
 
     # ---- Holdings Table ------------------------------------------------------
     st.markdown("## Portfolio Holdings")
@@ -182,6 +191,8 @@ def render(key: str) -> None:
             ("weight", "Portfolio Weight"),
             ("amount", f"Investment Allocation ({C.CURRENCY_CODE})"),
         ],
+        numeric_cols=("weight", "amount"),
+        animate=animate,
     )
     total_w = sum(r["weight"] for r in rows)
     total_amt = sum(r["amount"] for r in rows)
@@ -223,9 +234,7 @@ def render(key: str) -> None:
             f"MIP gap: {mip_txt} · Nodes: {p.nodes_processed if p.nodes_processed is not None else 'n/a'} · "
             f"Best bound: {F.number(p.best_bound, 6)}"
         )
-        st.write(
-            f"Shared covariance SHA-256: `{(p.covariance_sha256 or 'n/a')[:16]}…`"
-        )
+        st.write(f"Shared covariance SHA-256: `{(p.covariance_sha256 or 'n/a')[:16]}…`")
 
 
 def _render_ml_provenance(result: dict, horizon_days: int) -> None:

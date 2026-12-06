@@ -1,4 +1,4 @@
-"""Session-state helpers: draft configuration, active run, and LRU caches."""
+"""Session-state helpers: draft configuration, active run, UI theme, and caches."""
 from __future__ import annotations
 
 from collections import OrderedDict
@@ -22,6 +22,33 @@ def init() -> None:
     ss.setdefault("running", False)
     ss.setdefault("run_requested", None)
     ss.setdefault("navigate_to", None)
+    ss.setdefault("theme_mode", C.DEFAULT_THEME)
+    ss.setdefault("sidebar_pinned", False)
+    ss.setdefault("intro_shown", False)
+    ss.setdefault("animated_views", set())
+
+
+def theme_mode() -> str:
+    mode = st.session_state.get("theme_mode", C.DEFAULT_THEME)
+    return mode if mode in C.THEMES else C.DEFAULT_THEME
+
+
+def toggle_theme() -> None:
+    st.session_state["theme_mode"] = "light" if theme_mode() == "dark" else "dark"
+
+
+def toggle_sidebar_pin() -> None:
+    st.session_state["sidebar_pinned"] = not bool(st.session_state.get("sidebar_pinned", False))
+
+
+def should_animate(view_token: tuple) -> bool:
+    """Return True only the first time a specific (view, run, window) is rendered,
+    so animations do not replay on unrelated reruns or theme switches."""
+    seen = st.session_state.setdefault("animated_views", set())
+    if view_token in seen:
+        return False
+    seen.add(view_token)
+    return True
 
 
 def draft() -> dict:

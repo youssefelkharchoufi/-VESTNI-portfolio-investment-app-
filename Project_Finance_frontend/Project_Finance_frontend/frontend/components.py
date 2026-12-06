@@ -1,8 +1,10 @@
-"""Reusable VESTNI presentation components."""
+"""Reusable VESTNI presentation components (Light/Dark & motion-aware)."""
 from __future__ import annotations
 
 import html
-from typing import List, Optional, Sequence, Tuple
+import json
+import uuid
+from typing import Iterable, List, Optional, Sequence, Tuple
 
 import streamlit as st
 
@@ -16,17 +18,37 @@ def _e(x) -> str:
     return html.escape(str(x))
 
 
+def render_intro_splash() -> None:
+    """Render the branded VESTNI opening animation once per browser session."""
+    if st.session_state.get("intro_shown", False):
+        return
+    st.session_state["intro_shown"] = True
+    st.markdown(
+        f"""
+        <div class="v-splash" aria-hidden="true">
+            <img class="v-splash-logo" src="{logo_data_uri()}" alt="" />
+            <div class="v-splash-wordmark">VESTNI</div>
+            <div class="v-splash-tag">Portfolio Intelligence</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def brand_header(status_text: Optional[str] = None, active: bool = False) -> None:
-    """Top VESTNI brand bar with official logo, wordmark, tagline, and status pill."""
+    """Top VESTNI brand header with official logo, status pill, and Light/Dark toggle."""
+    mode = state.theme_mode()
     pill_cls = "v-status-pill active" if active else "v-status-pill"
     pill_html = (
         f'<div class="{pill_cls}"><span class="v-dot"></span><span>{_e(status_text)}</span></div>'
         if status_text
         else ""
     )
-    st.markdown(
-        f"""
-        <div class="v-brand-bar">
+
+    left, mid, right = st.columns([1.65, 1.05, 0.72], vertical_alignment="center")
+    with left:
+        st.markdown(
+            f"""
             <div class="v-brand-left">
                 <img class="v-brand-logo" src="{logo_data_uri()}" alt="VESTNI logo" />
                 <div class="v-brand-text">
@@ -34,11 +56,26 @@ def brand_header(status_text: Optional[str] = None, active: bool = False) -> Non
                     <div class="v-brand-tag">Portfolio Intelligence</div>
                 </div>
             </div>
-            {pill_html}
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+            """,
+            unsafe_allow_html=True,
+        )
+    with mid:
+        if pill_html:
+            st.markdown(f'<div class="v-header-right">{pill_html}</div>', unsafe_allow_html=True)
+    with right:
+        toggle_label = "Light" if mode == "dark" else "Dark"
+        toggle_icon = ":material/light_mode:" if mode == "dark" else ":material/dark_mode:"
+        st.button(
+            toggle_label,
+            key="v_theme_toggle",
+            icon=toggle_icon,
+            type="secondary",
+            help=f"Switch to {toggle_label.lower()} mode",
+            on_click=state.toggle_theme,
+            **stretch(st.button),
+        )
+
+    st.markdown('<div class="v-header-divider"></div>', unsafe_allow_html=True)
 
 
 def _kpi_html(
@@ -47,12 +84,15 @@ def _kpi_html(
     sub: Optional[str] = None,
     tone: str = "",
     accent: str = "",
+    animate: bool = False,
 ) -> str:
     sub_html = f'<div class="v-kpi-sub">{_e(sub)}</div>' if sub else ""
     cls = " ".join(p for p in ("v-kpi", tone, accent) if p)
+    val_cls = "v-kpi-value v-countup" if animate else "v-kpi-value"
+    data_attr = f' data-target="{_e(value)}"' if animate else ""
     return (
         f'<div class="{cls}"><div class="v-kpi-label">{_e(label)}</div>'
-        f'<div class="v-kpi-value">{_e(value)}</div>{sub_html}</div>'
+        f'<div class="{val_cls}"{data_attr}>{_e(value)}</div>{sub_html}</div>'
     )
 
 
@@ -63,17 +103,59 @@ def kpi(
     tone: str = "",
     accent: str = "",
 ) -> None:
-    """Render one KPI card.
-
-    tone: '', 'pos', 'neg', 'gold'
-    accent: '', 'accent-gold', 'accent-blue', 'accent-pos', 'accent-neg'
-    """
     st.markdown(_kpi_html(label, value, sub, tone, accent), unsafe_allow_html=True)
 
 
-def kpi_row(items: Sequence[Tuple]) -> None:
-    cards = "".join(_kpi_html(*item) for item in items)
-    st.markdown(f'<div class="v-kpi-grid">{cards}</div>', unsafe_allow_html=True)
+def kpi_row(items: Sequence[Tuple], animate: bool = False) -> None:
+    rid = f"vkpi_{uuid.uuid4().hex[:8]}"
+    cards = "".join(_kpi_html(*item, animate=animate) for item in items)
+    if not animate:
+        st.markdown(f'<div class="v-kpi-grid">{cards}</div>', unsafe_allow_html=True)
+        return
+
+    st.html(
+        f"""
+        <div id="{rid}" class="v-kpi-grid v-reveal">{cards}</div>
+        <script>
+        (() => {{
+            if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+            const root = document.getElementById("{rid}");
+            if (!root) return;
+            root.querySelectorAll(".v-countup").forEach(el => {{
+                const target = el.getAttribute("data-target") || el.textContent;
+                const m = target.match(/^([^0-9\\-+]*)([\\-+]?[0-9][0-9,]*(?:\\.[0-9]+)?)(.*)$/);
+                if (!m || target.includes("e") || target.includes("E")) return;
+                const prefix = m[1], numStr = m[2], suffix = m[3];
+                const endVal = parseFloat(numStr.replace(/,/g, ""));
+                if (!Number.isFinite(endVal)) return;
+                const decimals = numStr.includes(".") ? numStr.split(".")[1].length : 0;
+                const hasComma = numStr.includes(",");
+                const start = performance.now();
+                const dur = 520;
+                const step = now => {{
+                    const p = Math.min(1, (now - start) / dur);
+                    const ease = 1 - Math.pow(1 - p, 3);
+                    if (p >= 1) {{
+                        el.textContent = target;
+                        return;
+                    }}
+                    const cur = endVal * ease;
+                    let fmt = cur.toFixed(decimals);
+                    if (hasComma) {{
+                        const parts = fmt.split(".");
+                        parts[0] = parts[0].replace(/\\B(?=(\\d{{3}})+(?!\\d))/g, ",");
+                        fmt = parts.join(".");
+                    }}
+                    el.textContent = prefix + fmt + suffix;
+                    requestAnimationFrame(step);
+                }};
+                requestAnimationFrame(step);
+            }});
+        }})();
+        </script>
+        """,
+        unsafe_allow_javascript=True,
+    )
 
 
 def substrip(items: Sequence[Tuple[str, str]]) -> None:
@@ -104,7 +186,7 @@ def portfolio_header(
 ) -> None:
     st.markdown(
         f"""
-        <div class="v-page-head">
+        <div class="v-page-head v-reveal">
             <div class="v-id">
                 <div class="v-id-bar" style="background:{accent_color}"></div>
                 <div>
@@ -129,15 +211,31 @@ def vega(spec: dict) -> None:
     st.vega_lite_chart(data=None, spec=spec, theme=None, **stretch(st.vega_lite_chart))
 
 
-def table(rows: List[dict], columns: List[Tuple[str, str]], height: Optional[int] = None) -> None:
-    """rows: list of dicts; columns: (key, header). Values must already be strings."""
-    import pandas as pd
-
-    df = pd.DataFrame([{h: r[k] for k, h in columns} for r in rows])
-    kwargs = stretch(st.dataframe)
-    if height is not None:
-        kwargs["height"] = height
-    st.dataframe(df, hide_index=True, **kwargs)
+def table(
+    rows: List[dict],
+    columns: List[Tuple[str, str]],
+    numeric_cols: Optional[Iterable[str]] = None,
+    animate: bool = False,
+) -> None:
+    """Theme-consistent responsive financial table (adapts immediately to Light/Dark mode)."""
+    num_set = set(numeric_cols or ())
+    ths = "".join(
+        f'<th class="{"num" if k in num_set else ""}">{_e(h)}</th>'
+        for k, h in columns
+    )
+    trs = []
+    for r in rows:
+        tds = "".join(
+            f'<td class="{"num" if k in num_set else ""}">{_e(r.get(k, ""))}</td>'
+            for k, _ in columns
+        )
+        trs.append(f"<tr>{tds}</tr>")
+    cls = "v-table-wrap v-reveal v-delay-2" if animate else "v-table-wrap"
+    st.markdown(
+        f'<div class="{cls}"><table class="v-table"><thead><tr>{ths}</tr></thead>'
+        f'<tbody>{"".join(trs)}</tbody></table></div>',
+        unsafe_allow_html=True,
+    )
 
 
 def config_strip(run: dict) -> None:

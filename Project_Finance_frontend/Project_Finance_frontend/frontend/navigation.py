@@ -1,10 +1,11 @@
-"""VESTNI persistent four-screen navigation and sidebar."""
+"""VESTNI persistent four-screen navigation and collapsible sidebar."""
 from __future__ import annotations
 
 from typing import Optional, Set
 
 import streamlit as st
 
+from . import state
 from .theme import logo_data_uri, stretch
 from .views import comparison, home, portfolio
 
@@ -71,13 +72,14 @@ def active_page_key(pages: dict, active_page) -> str:
 
 
 def render_sidebar(pages: dict, active_key: str) -> None:
-    """Render the compact persistent sidebar with four primary navigation buttons."""
+    """Render the collapsible persistent sidebar with four primary navigation buttons."""
+    pinned = bool(st.session_state.get("sidebar_pinned", False))
     with st.sidebar:
         st.markdown(
             f"""
             <div class="v-sb-brand">
                 <img class="v-sb-logo" src="{logo_data_uri()}" alt="VESTNI" />
-                <div>
+                <div class="v-sb-brand-text">
                     <div class="v-sb-name">VESTNI</div>
                     <div class="v-sb-tag">Portfolio Intelligence</div>
                 </div>
@@ -95,9 +97,25 @@ def render_sidebar(pages: dict, active_key: str) -> None:
                 label,
                 key=f"sb_nav_{key}",
                 icon=icon,
+                help=label if is_available else f"{label} (available after generating portfolios)",
                 type="primary" if is_active else "secondary",
                 disabled=not is_available,
                 **stretch(st.button),
             ):
                 if is_available and not is_active:
                     st.switch_page(pages[key])
+
+        st.markdown('<div class="v-sb-pin-wrap">', unsafe_allow_html=True)
+        pin_label = "Auto-collapse rail" if pinned else "Pin sidebar open"
+        pin_icon = ":material/left_panel_close:" if pinned else ":material/dock_to_right:"
+        if st.button(
+            pin_label,
+            key="sb_pin_toggle",
+            icon=pin_icon,
+            type="secondary",
+            help="Switch between hover-expanding rail and pinned sidebar",
+            **stretch(st.button),
+        ):
+            state.toggle_sidebar_pin()
+            st.rerun()
+        st.markdown("</div>", unsafe_allow_html=True)

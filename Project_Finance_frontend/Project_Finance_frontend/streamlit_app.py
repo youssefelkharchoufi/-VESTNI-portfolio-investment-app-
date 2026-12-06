@@ -7,7 +7,7 @@ import logging
 
 import streamlit as st
 
-from frontend import state, theme
+from frontend import components as K, state, theme
 
 _icon = str(theme.LOGO_PATH) if theme.LOGO_PATH.exists() else "◆"
 st.set_page_config(
@@ -21,8 +21,12 @@ from frontend.navigation import active_page_key, build_pages, render_sidebar  # 
 
 logging.basicConfig(level=logging.INFO)
 
-theme.inject()
 state.init()
+theme.inject(
+    mode=state.theme_mode(),
+    sidebar_pinned=bool(st.session_state.get("sidebar_pinned", False)),
+)
+K.render_intro_splash()
 
 allowed = state.accessible_keys()
 pages = build_pages(allowed=allowed)

@@ -87,7 +87,7 @@ def render() -> None:
 
     st.markdown(
         """
-        <div class="v-hero">
+        <div class="v-hero v-reveal">
             <div class="v-eyebrow">Portfolio Intelligence</div>
             <h1>Invest with intelligence.</h1>
             <p>Discover optimized portfolios built around your investment horizon and risk preferences.</p>
